@@ -29,6 +29,7 @@ import {
   LiveTodoRenderer,
   LiveUserMessageRenderer,
   LiveNoticeRenderer,
+  LiveAgentMessageRenderer,
   LiveAssistantRenderer,
   extractErrorText,
 } from "./client/live-renderers";
@@ -178,6 +179,22 @@ export default function contribute(client: PluginClientContext) {
     query: { itemType: "tool_call" },
     transform({ item, phase }) {
       if (item.type !== "tool_call") return undefined;
+      // A message from another agent arrives as a tool_call carrying agentMessage. It is drawn as
+      // an Agent card; other agentMessage events (older daemons' lifecycle notices) go to the host.
+      if (item.agentMessage) {
+        if (item.agentMessage.event !== "message") return undefined;
+        const sender = item.agentMessage.sender;
+        return {
+          items: [
+            {
+              type: "plugin" as const,
+              kind: "omp-agent-message",
+              version: 1,
+              data: { senderId: sender.id, ...(sender.title ? { senderTitle: sender.title } : {}), text: item.agentMessage.text },
+            },
+          ],
+        };
+      }
       if (yieldsToHost("tool_call")) return undefined;
       noteCodexAskProjection(item.callId, item.name, item.detail);
       const toolId = toolCardId(item.callId);
@@ -426,6 +443,13 @@ export default function contribute(client: PluginClientContext) {
     },
   });
 
+  const removeAgentMessageRenderer = client.addTimelineRenderer({
+    kind: "omp-agent-message",
+    version: 1,
+    schema: z.object({ senderId: z.string(), senderTitle: z.string().optional(), text: z.string() }),
+    Component: LiveAgentMessageRenderer,
+  });
+
   const removeNoticeRenderer = client.addTimelineRenderer({
     kind: "omp-notice",
     version: 1,
@@ -480,5 +504,6 @@ export default function contribute(client: PluginClientContext) {
     removeAssistantRenderer();
     removeErrorTransformer();
     removeNoticeRenderer();
+    removeAgentMessageRenderer();
   };
 }

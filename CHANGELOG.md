@@ -6,6 +6,7 @@ The project is an independent MIT-licensed fork of Beautiful Chat.
 ## [Unreleased]
 
 ### Fixed
+- Messages sent by another agent (`paseo agent send`, finish notices) are shown again, now as an Agent card: the sender's current name in the header and the message below, collapsible when long, without Paseo's trailing `<paseo-message/>` marker. They arrive as `tool_call` rows carrying `agentMessage`, which the tool-card transformer used to replace with an empty card.
 - Do not show HEX swatches for contextual PR/issue numbers or GitHub link labels, including numbers inside formatted text and inline code.
 
 ### Added

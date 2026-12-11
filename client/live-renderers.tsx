@@ -31,6 +31,7 @@ import { TimelineTailHub } from "./components/hub-live";
 import { AssistantFooter } from "./components/turn-footer";
 import { SystemCard } from "./components/system-card";
 import { parseSystemEnvelope } from "./system-envelope";
+import type { SystemEnvelope } from "./system-envelope";
 import { useIsTimelineTail } from "./timeline-tail";
 import { itemKey as runItemKey, reasoningCardId, runRowProps, toolCardId, useRunMember, useRunView } from "./card-runs";
 import { RunBar } from "./components/run-bar";
@@ -1013,6 +1014,55 @@ export function LiveNoticeRenderer({
   return (
     <View {...runRowProps(runItemKey("notice", item.data.message, timestamp.getTime()))}>
       <NoticeCallout data={noticeData} tokens={tokens} />
+    </View>
+  );
+}
+
+export interface LiveAgentMessagePayload {
+  senderId: string;
+  senderTitle?: string;
+  text: string;
+}
+
+/** Strips Paseo's trailing `<paseo-message .../>` delivery marker, which labels the text before it. */
+function agentMessageBody(text: string): string {
+  return text.replace(/\s*<paseo-message\b[^>]*\/>\s*$/, "").trim();
+}
+
+/**
+ * A message another agent sent (`paseo agent send`, finish notices). The host would draw it as a
+ * user bubble, which reads as something the reader typed; it is harness traffic, so it takes the
+ * Agent card: the sender's current name in the header, the message below it.
+ */
+export function LiveAgentMessageRenderer({
+  agentId,
+  item,
+  theme,
+  timestamp,
+}: PluginTimelineItemProps<LiveAgentMessagePayload>) {
+  const preferences = useEnhancerPreferences();
+  const runKey = runItemKey("notice", item.data.text, timestamp.getTime());
+  useRunMember(agentId, runKey, undefined, timestamp.getTime(), undefined, preferences.cardRunBar);
+  const tokens = useMemo(
+    () => buildThemeTokens(theme.colors, preferences),
+    [theme.colors, preferences],
+  );
+  useSelectionActions(tokens, preferences.selectionActions);
+  usePointerGlow(preferences.pointerGlow);
+  useFrostedGlass(preferences.frostedGlass);
+  // The title sent with the message can be stale; the live agent's name is preferred.
+  const liveTitle = useAgent(item.data.senderId, (agent) => agent.title);
+  const sender =
+    item.data.senderId === agentId
+      ? "This agent"
+      : liveTitle || item.data.senderTitle || `Agent ${item.data.senderId.slice(0, 8)}`;
+  const envelope: SystemEnvelope = useMemo(
+    () => ({ kind: "message", title: sender, chips: [], body: agentMessageBody(item.data.text), failed: false }),
+    [sender, item.data.text],
+  );
+  return (
+    <View {...runRowProps(runKey)}>
+      <SystemCard envelope={envelope} tokens={tokens} />
     </View>
   );
 }
