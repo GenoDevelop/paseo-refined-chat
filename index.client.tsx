@@ -178,6 +178,9 @@ export default function contribute(client: PluginClientContext) {
     query: { itemType: "tool_call" },
     transform({ item, phase }) {
       if (item.type !== "tool_call") return undefined;
+      // A message from another agent arrives as a tool_call carrying agentMessage; the host draws
+      // it as a "Sent by" bubble only if the row reaches it untouched.
+      if (item.agentMessage) return undefined;
       if (yieldsToHost("tool_call")) return undefined;
       noteCodexAskProjection(item.callId, item.name, item.detail);
       const toolId = toolCardId(item.callId);
