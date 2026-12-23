@@ -1,3 +1,4 @@
+import { sandboxFilePath } from "../../sandbox-path";
 import { ColorPreview, ColorText } from "./color-preview";
 import { IOSSelectableProse, selectableProseMarkdown, isSelectableProseBlock } from "../ios-selectable-prose";
 import React, { createContext, useContext, useMemo, useState } from "react";
@@ -833,7 +834,9 @@ export const RevealPathContext = createContext<((path: string, kind: PathKind) =
 function CodeSpan({ text, style, prefix = "", suppressColors = false }: { text: string; style: TextStyle; prefix?: string; suppressColors?: boolean }) {
   const reveal = useContext(RevealPathContext);
   const { pathOpens } = useEnhancerPreferences();
-  const kind = reveal ? pathKind(text) : null;
+  const sandbox = sandboxFilePath(text);
+  const target = sandbox ?? text;
+  const kind = reveal ? (sandbox !== null ? (/[\\/]$/.test(sandbox) ? "folder" : "file") : pathKind(text)) : null;
   if (!reveal || !kind) {
     return (
       <Text selectable style={style}>
@@ -845,7 +848,7 @@ function CodeSpan({ text, style, prefix = "", suppressColors = false }: { text: 
     <Text
       selectable
       accessibilityRole="link"
-      onPress={() => reveal(text, kind)}
+      onPress={() => reveal(target, kind)}
       style={style}
       {...pathLinkProps(kind, pathOpens === "panel")}
     >
@@ -922,11 +925,12 @@ function MarkdownLink({
   const link = openFile ? parseFileLink(href) : null;
   const reveal = useContext(RevealPathContext);
   const { pathOpens } = useEnhancerPreferences();
-  let path = href;
-  try { path = decodeURIComponent(path); } catch { /* Keep malformed escapes literal. */ }
+  const sandbox = sandboxFilePath(href);
+  let path = sandbox ?? href;
+  if (sandbox === null) { try { path = decodeURIComponent(path); } catch { /* Keep malformed escapes literal. */ } }
   // Markdown absolute Windows targets can carry a leading slash.
   path = path.replace(/^\/([a-zA-Z]:[\\/])/, "$1");
-  const kind = reveal ? pathKind(path) : null;
+  const kind = reveal ? (sandbox !== null ? (/[\\/]$/.test(sandbox) ? "folder" : "file") : pathKind(path)) : null;
   // `onPress` on a Text, not a Pressable wrapper: a link sits mid
   // sentence, and a View there would break the line box and drop the
   // text out of the paragraph's selection range.

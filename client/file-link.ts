@@ -1,3 +1,4 @@
+import { sandboxFilePath } from "./sandbox-path";
 /** Where a link inside a file shown in the side panel leads. */
 export interface FileLink {
   /** A file beside the current one, as the link wrote it; null for the current file. */
@@ -15,6 +16,8 @@ export interface FileLink {
  * not one, and keeps its own behaviour; so does an empty link.
  */
 export function parseFileLink(href: string): FileLink | null {
+  const sandbox = sandboxFilePath(href);
+  if (sandbox !== null) return { path: sandbox, line: null, anchor: null };
   const text = href.trim();
   if (text === "" || text.startsWith("//")) return null;
   if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(text)) return null;

@@ -81,9 +81,20 @@ export function ImageViewer({
     offset: { x: number; y: number };
   } | null>(null);
 
-  const known = Boolean(width && height);
-  const naturalWidth = width ?? 0;
-  const naturalHeight = height ?? 0;
+  const [intrinsic, setIntrinsic] = useState<{ uri: string; width: number; height: number } | null>(null);
+  const supplied = !!width && width > 0 && !!height && height > 0;
+  useEffect(() => {
+    if (!visible || supplied) return;
+    let cancelled = false;
+    Image.getSize(uri, (w, h) => {
+      if (!cancelled && w > 0 && h > 0) setIntrinsic({ uri, width: w, height: h });
+    }, () => { /* Keep the fitted preview when the image cannot be decoded. */ });
+    return () => { cancelled = true; };
+  }, [visible, uri, supplied]);
+  const decoded = intrinsic?.uri === uri ? intrinsic : null;
+  const naturalWidth = supplied ? width! : decoded?.width ?? 0;
+  const naturalHeight = supplied ? height! : decoded?.height ?? 0;
+  const known = naturalWidth > 0 && naturalHeight > 0;
   const roomWidth = Math.max(window.width - MARGIN * 2, 1);
   const roomHeight = Math.max(window.height - MARGIN * 2, 1);
   // Scale at which the picture fits the window; never above its own size.

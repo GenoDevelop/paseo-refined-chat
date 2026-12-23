@@ -1,3 +1,4 @@
+import { ImageViewer } from "./image-viewer";
 import { IOSSelectableProse } from "./ios-selectable-prose";
 import React, { useMemo, useCallback, useState } from "react";
 import { View, Text, Pressable, StyleSheet, Image, Platform } from "react-native";
@@ -28,6 +29,7 @@ interface UserMessageProps {
   timestamp?: Date;
   /** Pasted or attached images, as anything `<Image>` accepts. */
   images?: string[];
+  imageDetails?: Array<{ width: number | null; height: number | null; bytes: number }>;
   tokens: ExtendedThemeTokens;
   /** Absent until the turn reports usage, and absent entirely for turns this
    * client did not observe live — usage is not persisted on timeline items. */
@@ -85,12 +87,16 @@ export function UserMessage({
   text,
   timestamp,
   images,
+  imageDetails,
   tokens,
   usage,
   pending = false,
   maxLines = 0,
 }: UserMessageProps) {
   const [copied, setCopied] = useState(false);
+  const [preview, setPreview] = useState<string | null>(null);
+  const previewInfo = preview ? imageDetails?.[images?.indexOf(preview) ?? -1] : undefined;
+  const previewDetails = previewInfo ? [previewInfo.width && previewInfo.height ? `${previewInfo.width} x ${previewInfo.height} px` : null, previewInfo.bytes < 1024 ? `${previewInfo.bytes} B` : previewInfo.bytes < 1048576 ? `${(previewInfo.bytes / 1024).toFixed(1)} KB` : `${(previewInfo.bytes / 1048576).toFixed(2)} MB`].filter(Boolean).join(" | ") : undefined;
   const handleCopy = useCallback(() => {
     // The host owns clipboard access. Reaching for navigator directly would
     // only work on web and would bypass its permission handling.
@@ -168,14 +174,12 @@ export function UserMessage({
           color: tokens.userText,
         },
         imageRow: {
-          marginTop: 8,
-          gap: 6,
+          marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: tokens.userBorder,
+          flexDirection: "row", flexWrap: "wrap", gap: 8,
         },
         image: {
-          width: "100%",
-          // Tall enough to read, bounded so a screenshot cannot take over
-          // the thread.
-          height: 200,
+          width: 96,
+          height: 72,
           borderRadius: radius.block,
           backgroundColor: tokens.userBorder,
         },
@@ -207,6 +211,7 @@ export function UserMessage({
 
   return (
     <View {...selectionSurface} style={styles.container}>
+      {preview && <ImageViewer visible uri={preview} label="Attached image" details={previewDetails} width={previewInfo?.width} height={previewInfo?.height} onClose={() => setPreview(null)} />}
       <View style={styles.body}>
         <View style={styles.metaRow}>
           <Text selectable style={styles.label}>
@@ -256,14 +261,14 @@ export function UserMessage({
         ) : null}
         {images?.length ? (
           <View style={styles.imageRow}>
-            {images.map((uri) => (
-              <Image
+            {images.map((uri, index) => (
+              <Pressable key={index} accessibilityRole="button" accessibilityLabel={`Enlarge attached image ${index + 1}`} onPress={() => setPreview(uri)}><Image
                 key={uri}
                 source={{ uri }}
                 style={styles.image}
                 resizeMode="contain"
                 accessibilityLabel="Attached image"
-              />
+              /></Pressable>
             ))}
           </View>
         ) : null}

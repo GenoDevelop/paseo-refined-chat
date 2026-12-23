@@ -1,3 +1,4 @@
+import { promptImagesRpc } from "../shared/prompt-images-rpc";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { collapseKind, startsExpanded } from "./tool-collapse";
 import { parsePlan, planTitle } from "./plan";
@@ -1038,6 +1039,25 @@ export function LiveUserMessageRenderer({
   agentId,
   timestamp,
 }: PluginTimelineItemProps<LiveUserMessagePayload>) {
+  const loadPromptImages = useRpc(promptImagesRpc);
+  const [recoveredImages, setRecoveredImages] = useState<string[]>([]);
+  const [imageDetails, setImageDetails] = useState<Array<{ width: number | null; height: number | null; bytes: number }>>([]);
+  const promptTime = timestamp.getTime();
+  useEffect(() => {
+    let cancelled = false, timer: ReturnType<typeof setTimeout> | undefined;
+    setRecoveredImages([]); setImageDetails([]);
+    if (item.data.images?.length) return;
+    async function load(attempt: number) {
+      try {
+        const result = await loadPromptImages({ agentId, text: item.data.text, timestamp: promptTime });
+        if (cancelled) return;
+        setRecoveredImages(result.images); setImageDetails(result.imageDetails || []);
+        if (!result.matched && attempt < 3 && Date.now() - promptTime < 60000) timer = setTimeout(() => void load(attempt + 1), 2000);
+      } catch { /* Ordinary prompts and unsupported providers keep their text. */ }
+    }
+    void load(0);
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
+  }, [agentId, item.data.text, item.data.images, promptTime, loadPromptImages]);
   const preferences = useEnhancerPreferences();
   const matchesAsk = useIsCodexAskReply(agentId, item.data.text);
   const hiddenPlan = useHiddenPlanMessage(agentId, item.data.messageId, item.data.text, Boolean(item.data.images?.length));
@@ -1110,7 +1130,8 @@ export function LiveUserMessageRenderer({
       ) : (
         <UserMessage
           text={item.data.text}
-          images={item.data.images}
+          images={item.data.images?.length ? item.data.images : recoveredImages}
+          imageDetails={item.data.images?.length ? undefined : imageDetails}
           timestamp={timestamp}
           tokens={tokens}
           maxLines={preferences.promptMaxLines}

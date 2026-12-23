@@ -110,7 +110,7 @@ settings control that text.
 | Markdown style | **Document** (airy), **Compact** (tight) or **Terminal** (body in the code face). |
 | File paths in replies | A file path in inline code opens a read-only side panel (default), or shows the file in your file manager. See [Opening files](#opening-files). |
 | Highlight marks | Draws `==text==` as a highlighter mark, in a palette colour or a custom one. Off by default: it is not standard Markdown, and an assistant writes it only if your instructions ask for it. Off shows the equals signs as typed. |
-| Enhanced prompt bubble | Off hands prompts back to Paseo, whose bubble shows pasted images. |
+| Enhanced prompt bubble | Includes expandable image thumbnails for Codex prompts recovered from local native history. Off uses Paseo for other providers or unavailable attachments. |
 | Selection actions | Selecting text in a card raises **Copy** and **Add to chat** (desktop and web). |
 
 ### Tool card folding
@@ -412,3 +412,19 @@ in [NOTICE.md](NOTICE.md).
 
 Code is MIT-licensed; embedded fonts keep their own SIL OFL 1.1 terms. See [LICENSE](LICENSE),
 [NOTICE.md](NOTICE.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
+
+### Codex prompt image recovery
+
+Enhanced prompt cards recover embedded images from the local Codex session on the daemon. Matching requires the same agent session, an exact text block and a timestamp within two seconds; ambiguous matches remain empty. Only the latest 64 MiB of a session are scanned, individual data images are limited to about 3 MiB and at most six are returned. Older attachments outside that window, custom Codex homes not visible to the daemon and other providers may require the native Paseo bubble. Images appear under a separator above token usage and open the existing image viewer. No provider/model call is made.
+
+### Codex sandbox links
+
+Markdown artifact links such as `[Report](sandbox:/C:/work/report.pdf)` and inline sandbox paths use the existing file opener. `sandbox:/C:/...`, `sandbox:C:\...` and `sandbox:/...` are recognized; percent-encoded filenames are decoded once. Previewable files follow the File paths in replies preference. This is path routing, not a Word/PDF renderer or a download from a remote Codex sandbox: the target must exist on the connected daemon. Network authorities and nested URL schemes are not resolved as sandbox files.
+
+### PDF and Word documents
+
+PDF, DOCX and DOC links open document cards when File paths in replies is set to the side panel. Desktop/web clients can download documents from the connected daemon; PDFs also use the browser PDF viewer, with fullscreen. Word documents are downloaded for opening in a compatible app. Preview/download reads are limited to 20 MB and to the agent project unless outside-project previews are enabled. Downloads and embedded PDF viewing are not exposed by the current plugin SDK on native iOS/Android; those clients show this limitation and the connected-computer file-manager action. Browser PDF support varies, so Download remains available.
+
+### HTML preview
+
+HTML and HTM files open as syntax-highlighted source. On desktop/web, Render switches to an isolated preview and Raw restores the original source. Inline scripts/styles and embedded images are supported; scripts cannot access Paseo, and external subresources, nested frames and form submissions are blocked. Relative CSS, JavaScript and image files are not fetched from the daemon. Native clients retain source view. Existing preview size and project-boundary settings still apply.

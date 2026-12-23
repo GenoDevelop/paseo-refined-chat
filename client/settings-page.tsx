@@ -1194,7 +1194,7 @@ export function BeautifulChatSettingsPage({ theme }: PluginSurfaceProps) {
 
         <ToggleRow
           title="Enhanced prompt bubble"
-          description="Paseo removes pasted images before a plugin sees the message, so the enhanced bubble cannot show them. Turn this off for Paseo's own bubble with image previews. New prompts follow the change."
+          description="Enhanced prompts can recover Codex image attachments from the daemon's local native session history using matching text and time. Other providers, unavailable history and unmatched attachments still need Paseo's own bubble: turn this off to use it."
           value={preferences.enhancedUserBubble}
           onChange={(enhancedUserBubble) =>
             updateEnhancerPreferences({ enhancedUserBubble })

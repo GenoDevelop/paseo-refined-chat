@@ -1,3 +1,7 @@
+import { HtmlPreview } from "./html-preview";
+import { documentKind } from "../shared/document-rpc";
+import { DocumentPreview } from "./document-preview";
+import { sandboxFilePath } from "./sandbox-path";
 import React, {
   useCallback,
   useEffect,
@@ -6,7 +10,7 @@ import React, {
   useState,
   useSyncExternalStore,
 } from "react";
-import { Image, Pressable, Text, View } from "react-native";
+import { Image, Pressable, Text, View, Platform } from "react-native";
 import type { PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/react-native";
@@ -140,7 +144,7 @@ export function FilePreviewPanel({ theme }: PluginWorkspacePanelProps) {
   const readFile = useRpc(readFileRpc);
   const revealPath = useRpc(revealPathRpc);
   const [load, setLoad] = useState<Load>({ state: "loading" });
-  // A Markdown file opens rendered; the reader can flip to its source.
+  // Markdown opens rendered; HTML starts as source until the reader chooses Render.
   const [view, setView] = useState<"rendered" | "source">("rendered");
 
   // A picture goes through the image RPC, which reads the bytes and sizes; the
@@ -163,16 +167,16 @@ export function FilePreviewPanel({ theme }: PluginWorkspacePanelProps) {
     scroller.current?.scrollTo({ y: Math.max(0, y - viewport.current / 3), animated: false });
   }, []);
 
-  // A file opens in its default view: Markdown rendered.
+  // Restore the default view for each file: Markdown rendered, HTML raw.
   useEffect(() => {
-    setView("rendered");
+    setView(current && /\.html?$/i.test(stripSelector(current.path)) ? "source" : "rendered");
   }, [current]);
   useEffect(() => {
     scrolled.current = false;
   }, [current, view]);
 
   useEffect(() => {
-    if (!current || isImagePath(current.path)) return;
+    if (!current || isImagePath(current.path) || documentKind(current.path)) return;
     let stale = false;
     setLoad({ state: "loading" });
     readFile({
@@ -207,7 +211,7 @@ export function FilePreviewPanel({ theme }: PluginWorkspacePanelProps) {
       const link = parseFileLink(href);
       if (!current || !link) return;
       const here = stripSelector(current.path);
-      const path = link.path === null ? here : siblingPath(here, link.path);
+      const path = sandboxFilePath(href) ?? (link.path === null ? here : siblingPath(here, link.path));
       followLink(
         link.line === null ? path : `${path}:${link.line}`,
         link.anchor ?? undefined,
@@ -225,6 +229,7 @@ export function FilePreviewPanel({ theme }: PluginWorkspacePanelProps) {
 
   const name = stripSelector(current.path);
   const isMarkdown = /\.(md|markdown|mdx)$/i.test(name);
+  const isHtml = /\.html?$/i.test(name);
   return (
     <View {...hostFontEscape} style={{ flex: 1 }}>
       <View
@@ -290,10 +295,10 @@ export function FilePreviewPanel({ theme }: PluginWorkspacePanelProps) {
             </Text>
           </Pressable>
         ) : null}
-        {isMarkdown ? (
+        {isMarkdown || (isHtml && Platform.OS === "web") ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={view === "rendered" ? "Show the source" : "Show rendered"}
+            accessibilityLabel={view === "rendered" ? "Show raw source" : "Render preview"}
             onPress={() => setView(view === "rendered" ? "source" : "rendered")}
             style={{
               borderWidth: 1,
@@ -306,7 +311,7 @@ export function FilePreviewPanel({ theme }: PluginWorkspacePanelProps) {
             <Text
               style={{ color: tokens.foregroundMuted, fontFamily: tokens.fontUi, fontSize: tokens.fs(11) }}
             >
-              {view === "rendered" ? "Source" : "Rendered"}
+              {isHtml ? (view === "rendered" ? "Raw" : "Render") : (view === "rendered" ? "Source" : "Rendered")}
             </Text>
           </Pressable>
         ) : null}
@@ -329,7 +334,9 @@ export function FilePreviewPanel({ theme }: PluginWorkspacePanelProps) {
           </Text>
         </Pressable>
       </View>
-      {isImage ? (
+      {documentKind(current.path) ? (
+        <DocumentPreview key={current.seq} cwd={current.cwd} path={current.path} anywhere={preferences.previewOutsideProject} tokens={tokens} onReveal={handleReveal} />
+      ) : isImage ? (
         <PictureBody
           file={image}
           caption={name}
@@ -338,6 +345,8 @@ export function FilePreviewPanel({ theme }: PluginWorkspacePanelProps) {
           onClose={() => setEnlarged(false)}
           onOpen={() => setEnlarged(true)}
         />
+      ) : isHtml && Platform.OS === "web" && view === "rendered" && load.state === "ready" ? (
+        <View style={{ flex: 1 }}><HtmlPreview key={current.seq} html={load.text} /></View>
       ) : load.state === "ready" ? (
         <ScrollView
           ref={scroller}
