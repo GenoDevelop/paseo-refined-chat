@@ -4,7 +4,10 @@ const IMAGE_URL = /^https?:\/\/\S+\.(?:png|jpe?g|gif|webp|avif|bmp|svg)(?:\?\S*)
 /** Keys that announce an attachment even when its payload is shaped oddly. */
 const ATTACHMENT_KEYS = new Set(["images", "attachments", "content", "blocks", "parts"]);
 
+export interface PromptImageFile { id: string; path: string; fileName: string; mimeType: string; size: number }
+
 export interface PromptImages {
+  readonly files: PromptImageFile[];
   /** Everything renderable as an `<Image>` source. */
   readonly uris: string[];
   /**
@@ -24,7 +27,7 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 /**
  * Collects image sources from a user message.
  *
- * The timeline item's declared type carries only `text`, yet a pasted image
+ * Older SDK types carry only `text`; newer hosts also provide UploadedImage metadata. A pasted image
  * plainly reaches the host, so the payload is inspected structurally instead of
  * against a field list that would silently miss a rename. Anything that reads
  * as an image source is taken; anything that announces an attachment without
@@ -34,6 +37,8 @@ function asRecord(value: unknown): Record<string, unknown> | null {
 export function extractPromptImages(item: unknown): PromptImages {
   const uris: string[] = [];
   let announced = false;
+  let invalidFile = false;
+  const files: PromptImageFile[] = [];
 
   const visit = (value: unknown, depth: number, underAttachment: boolean) => {
     if (depth > 4 || value === null || value === undefined) return;
@@ -51,6 +56,13 @@ export function extractPromptImages(item: unknown): PromptImages {
     const record = asRecord(value);
     if (!record) return;
 
+    // Paseo 0.22 exposes UploadedImage metadata; only the daemon can read its path.
+    if (underAttachment && "path" in record) {
+      if (typeof record.path === "string" && record.path.length > 0 && typeof record.id === "string" && typeof record.fileName === "string" && typeof record.mimeType === "string" && record.mimeType.startsWith("image/") && typeof record.size === "number" && Number.isFinite(record.size) && record.size >= 0) {
+        files.push({ id: record.id, path: record.path, fileName: record.fileName, mimeType: record.mimeType, size: record.size });
+      } else invalidFile = true;
+      return;
+    }
     // A base64 payload plus its mime type is an image even though neither
     // field is a URI on its own.
     const mime = record.mimeType ?? record.mediaType ?? record.type;
@@ -79,5 +91,5 @@ export function extractPromptImages(item: unknown): PromptImages {
   visit(item, 0, false);
 
   const unique = [...new Set(uris)];
-  return { uris: unique, hasUnrenderable: announced && unique.length === 0 };
+  return { uris: unique, files: [...new Map(files.map(file => [file.id + "\0" + file.path, file])).values()], hasUnrenderable: invalidFile || (announced && unique.length === 0 && files.length === 0) };
 }

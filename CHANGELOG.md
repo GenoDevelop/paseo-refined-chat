@@ -5,18 +5,19 @@ The project is an independent MIT-licensed fork of Beautiful Chat.
 
 ## [Unreleased]
 
-### Fixed
-- Keep tool names on one line and constrain long command/path titles to the remaining header width, preventing vertically wrapped tool labels in narrow cards.
-- Image viewer obtains intrinsic dimensions when metadata is missing, enabling zoom, pan, percentage, actual-size and fit controls for attached images too.
-- Do not show HEX swatches for contextual PR/issue numbers or GitHub link labels, including numbers inside formatted text and inline code.
-
 ### Added
+- Render official Paseo UploadedImage attachments in enhanced prompt cards, including image-only prompts and Claude messages. Resolve image bytes through the daemon RPC for remote clients, retain filenames and viewer metadata, and show unavailable/oversized attachment placeholders. Older Codex prompts keep native-history recovery.
 - Raw/render toggle for HTML and HTM files in the side panel on desktop/web. Rendered HTML uses an opaque sandbox with inline scripts/styles and embedded resources; external subresources are blocked. Native clients retain source view.
 - PDF and Word document cards in the file side panel, with name, byte size and browser/desktop downloads. PDFs use the browser viewer inline or fullscreen; unsupported clients get an explicit fallback. Document transfers preserve project boundaries, reject network paths and cap files at 20 MB.
 - Route Codex sandbox artifact links to the existing file preview/file manager, including Windows drive paths and percent-encoded filenames. Preserve normal web links and existing file-access restrictions.
 - Recover image attachments for enhanced Codex prompts from local native session records, matching exact prompt text and timestamp within the owning agent session. Ambiguous matches are rejected. Reads are limited to the latest 64 MiB with bounded image caches.
 - Display prompt attachments as small expandable thumbnails below a separator and above token usage. The enlarged viewer shows decoded image byte size and dimensions from supported image headers.
 - HEX color swatches in rendered prose and inline code, with an enlarged preview, transparency checkerboard, RGB/HSL values and HEX copying. Native iOS selectable prose retains its existing renderer.
+
+### Fixed
+- Keep tool names on one line and constrain long command/path titles to the remaining header width, preventing vertically wrapped tool labels in narrow cards.
+- Image viewer obtains intrinsic dimensions when metadata is missing, enabling zoom, pan, percentage, actual-size and fit controls for attached images too.
+- Do not show HEX swatches for contextual PR/issue numbers or GitHub link labels, including numbers inside formatted text and inline code.
 
 ## [0.6.1] - 2026-11-14
 

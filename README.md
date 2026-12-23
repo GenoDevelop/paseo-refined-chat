@@ -428,3 +428,7 @@ PDF, DOCX and DOC links open document cards when File paths in replies is set to
 ### HTML preview
 
 HTML and HTM files open as syntax-highlighted source. On desktop/web, Render switches to an isolated preview and Raw restores the original source. Inline scripts/styles and embedded images are supported; scripts cannot access Paseo, and external subresources, nested frames and form submissions are blocked. Relative CSS, JavaScript and image files are not fetched from the daemon. Native clients retain source view. Existing preview size and project-boundary settings still apply.
+
+### Native Paseo prompt attachments
+
+On hosts that provide user-message images (Paseo 0.22.4), Refined Chat prefers UploadedImage metadata for every provider, including Claude. The connected daemon reads the uploaded path and sends image bytes over RPC, so clients do not need filesystem access to the daemon. Image-only prompts are supported. Thumbnails retain filenames, dimensions and byte size in the shared image viewer. Missing images and images exceeding 3 MiB show a placeholder. Messages without attachment metadata retain the older Codex native-history recovery path.

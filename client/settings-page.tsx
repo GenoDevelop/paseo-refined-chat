@@ -1194,7 +1194,7 @@ export function BeautifulChatSettingsPage({ theme }: PluginSurfaceProps) {
 
         <ToggleRow
           title="Enhanced prompt bubble"
-          description="Enhanced prompts can recover Codex image attachments from the daemon's local native session history using matching text and time. Other providers, unavailable history and unmatched attachments still need Paseo's own bubble: turn this off to use it."
+          description="Shows uploaded images supplied by newer Paseo hosts, including Claude attachments and remote clients. Older Codex prompts can recover images from local session history. Turn this off to use Paseo's own prompt bubble."
           value={preferences.enhancedUserBubble}
           onChange={(enhancedUserBubble) =>
             updateEnhancerPreferences({ enhancedUserBubble })

@@ -1,3 +1,4 @@
+import type { PromptImageFile } from "./prompt-images";
 import { promptImagesRpc } from "../shared/prompt-images-rpc";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { collapseKind, startsExpanded } from "./tool-collapse";
@@ -1019,6 +1020,7 @@ export function LiveNoticeRenderer({
 }
 
 export interface LiveUserMessagePayload {
+  imageFiles?: PromptImageFile[];
   text: string;
   images?: string[];
   /** The host's own id for this message, when the provider gave one. */
@@ -1046,7 +1048,7 @@ export function LiveUserMessageRenderer({
   useEffect(() => {
     let cancelled = false, timer: ReturnType<typeof setTimeout> | undefined;
     setRecoveredImages([]); setImageDetails([]);
-    if (item.data.images?.length) return;
+    if (item.data.images?.length || item.data.imageFiles?.length) return;
     async function load(attempt: number) {
       try {
         const result = await loadPromptImages({ agentId, text: item.data.text, timestamp: promptTime });
@@ -1057,11 +1059,11 @@ export function LiveUserMessageRenderer({
     }
     void load(0);
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
-  }, [agentId, item.data.text, item.data.images, promptTime, loadPromptImages]);
+  }, [agentId, item.data.text, item.data.images, item.data.imageFiles, promptTime, loadPromptImages]);
   const preferences = useEnhancerPreferences();
   const matchesAsk = useIsCodexAskReply(agentId, item.data.text);
-  const hiddenPlan = useHiddenPlanMessage(agentId, item.data.messageId, item.data.text, Boolean(item.data.images?.length));
-  const hiddenAskReply = (matchesAsk || hiddenPlan) && !item.data.images?.length;
+  const hiddenPlan = useHiddenPlanMessage(agentId, item.data.messageId, item.data.text, Boolean(item.data.images?.length || item.data.imageFiles?.length));
+  const hiddenAskReply = (matchesAsk || hiddenPlan) && !item.data.images?.length && !item.data.imageFiles?.length;
   useEffect(() => {
     if (hiddenAskReply) noteCodexAskReply(agentId, item.data.messageId, item.data.text);
   }, [hiddenAskReply, agentId, item.data.messageId, item.data.text]);
@@ -1130,6 +1132,7 @@ export function LiveUserMessageRenderer({
       ) : (
         <UserMessage
           text={item.data.text}
+          imageFiles={item.data.imageFiles}
           images={item.data.images?.length ? item.data.images : recoveredImages}
           imageDetails={item.data.images?.length ? undefined : imageDetails}
           timestamp={timestamp}

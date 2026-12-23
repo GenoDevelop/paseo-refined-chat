@@ -26,6 +26,7 @@ export const imageRpc = defineRpc({
   input: z.object({
     cwd: z.string(),
     path: z.string(),
+    mimeType: z.string().optional(),
   }),
   output: z.object({
     dataUri: z.string().nullable(),

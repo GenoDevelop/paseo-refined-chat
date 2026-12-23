@@ -491,7 +491,8 @@ export default function contribute(server: PluginServerContext) {
     const requested = stripSelector(input.path);
     if (!requested) return { ...empty, error: "No path" };
 
-    const kind = requested.slice(requested.lastIndexOf(".") + 1).toLowerCase();
+    let kind = requested.slice(requested.lastIndexOf(".") + 1).toLowerCase();
+    if (!IMAGE_MIMES[kind] && input.mimeType) kind = Object.keys(IMAGE_MIMES).find(key => IMAGE_MIMES[key] === input.mimeType) || kind;
     const mime = IMAGE_MIMES[kind];
     if (!mime) return { ...empty, error: `Not an image: .${kind}` };
 

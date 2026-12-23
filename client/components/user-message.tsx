@@ -1,3 +1,5 @@
+import { PromptAttachment } from "./prompt-attachment";
+import type { PromptImageFile } from "../prompt-images";
 import { ImageViewer } from "./image-viewer";
 import { IOSSelectableProse } from "./ios-selectable-prose";
 import React, { useMemo, useCallback, useState } from "react";
@@ -29,6 +31,7 @@ interface UserMessageProps {
   timestamp?: Date;
   /** Pasted or attached images, as anything `<Image>` accepts. */
   images?: string[];
+  imageFiles?: PromptImageFile[];
   imageDetails?: Array<{ width: number | null; height: number | null; bytes: number }>;
   tokens: ExtendedThemeTokens;
   /** Absent until the turn reports usage, and absent entirely for turns this
@@ -88,6 +91,7 @@ export function UserMessage({
   timestamp,
   images,
   imageDetails,
+  imageFiles,
   tokens,
   usage,
   pending = false,
@@ -259,9 +263,9 @@ export function UserMessage({
             onPress={() => setOpen(!open)}
           />
         ) : null}
-        {images?.length ? (
+        {images?.length || imageFiles?.length ? (
           <View style={styles.imageRow}>
-            {images.map((uri, index) => (
+            {images?.map((uri, index) => (
               <Pressable key={index} accessibilityRole="button" accessibilityLabel={`Enlarge attached image ${index + 1}`} onPress={() => setPreview(uri)}><Image
                 key={uri}
                 source={{ uri }}
@@ -270,6 +274,7 @@ export function UserMessage({
                 accessibilityLabel="Attached image"
               /></Pressable>
             ))}
+            {imageFiles?.map(file => <PromptAttachment key={file.id + file.path} file={file} tokens={tokens} />)}
           </View>
         ) : null}
         {usage ? (
