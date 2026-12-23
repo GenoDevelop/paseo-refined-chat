@@ -15,6 +15,8 @@ The project is an independent MIT-licensed fork of Beautiful Chat.
 - HEX color swatches in rendered prose and inline code, with an enlarged preview, transparency checkerboard, RGB/HSL values and HEX copying. Native iOS selectable prose retains its existing renderer.
 
 ### Fixed
+- Render image-only prompts through daemon attachment recovery and keep thumbnails free of filenames and diagnostic source labels; filenames remain available in the image viewer.
+- Recover official Paseo attachment metadata by exact message ID through daemon history when the client transformer omits images; this also works independently of the provider.
 - Keep tool names on one line and constrain long command/path titles to the remaining header width, preventing vertically wrapped tool labels in narrow cards.
 - Image viewer obtains intrinsic dimensions when metadata is missing, enabling zoom, pan, percentage, actual-size and fit controls for attached images too.
 - Do not show HEX swatches for contextual PR/issue numbers or GitHub link labels, including numbers inside formatted text and inline code.
@@ -22,6 +24,7 @@ The project is an independent MIT-licensed fork of Beautiful Chat.
 ## [0.6.1] - 2026-11-14
 
 ### Fixed
+- Render image-only prompts in enhanced cards even when attachment metadata must be recovered from daemon history. Omit empty text and diagnostic image-source labels.
 - Clean Git installations no longer need to resolve a direct type-only import from `@getpaseo/client`; history cursor types are inferred through the supported plugin SDK.
 
 ## [0.6.0] - 2026-11-14 (withdrawn: clean-install issue)

@@ -1,6 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
-export const promptImagesRpc = defineRpc({ name: "prompt.images", input: z.object({ agentId: z.string().uuid(), text: z.string().max(65536), timestamp: z.number().finite() }), output: z.object({ images: z.array(z.string()), matched: z.boolean(), imageDetails: z.array(z.object({ width: z.number().nullable(), height: z.number().nullable(), bytes: z.number() })).optional() }) });
+export const promptImagesRpc = defineRpc({ name: "prompt.images", input: z.object({ agentId: z.string().uuid(), text: z.string().max(65536), timestamp: z.number().finite(), messageId: z.string().optional() }), output: z.object({ images: z.array(z.string()), matched: z.boolean(), imageFiles: z.array(z.object({ id: z.string(), path: z.string(), fileName: z.string(), mimeType: z.string(), size: z.number() })).optional(), imageDetails: z.array(z.object({ width: z.number().nullable(), height: z.number().nullable(), bytes: z.number() })).optional() }) });
 export interface NativePrompt { texts: string[]; at: number; images: string[] }
 export function matchPromptImages(rows: NativePrompt[], text: string, at: number) {
   const matches = rows.filter(row => Number.isFinite(row.at) && Math.abs(row.at - at) <= 2000 && row.texts.some(part => part.trim() === text.trim()));

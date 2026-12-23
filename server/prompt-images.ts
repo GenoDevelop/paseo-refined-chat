@@ -1,3 +1,4 @@
+import { officialPromptImages } from "./official-prompt-images";
 import { readImageSize } from "./image-size";
 ﻿import { open, readdir, readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -14,9 +15,14 @@ async function sessionFile(dir: string, thread: string): Promise<string | undefi
     else if (entry.name.endsWith(`-${thread}.jsonl`)) return path;
   }
 }
-export async function recoverPromptImages(input: { agentId: string; text: string; timestamp: number }, paseo: PluginHandlerContext["paseo"]) {
+export async function recoverPromptImages(input: { agentId: string; text: string; timestamp: number; messageId?: string }, paseo: PluginHandlerContext["paseo"]) {
   const empty = { images: [], matched: false };
-  const snapshot = await paseo.agents.ref(input.agentId).refresh();
+  const handle = paseo.agents.ref(input.agentId);
+  try {
+    const imageFiles = await officialPromptImages(input.agentId, input.messageId, input.text, handle);
+    if (imageFiles.length) return { images: [], matched: true, imageFiles };
+  } catch { /* Older hosts may not expose attachment history. Keep Codex recovery. */ }
+  const snapshot = await handle.refresh();
   if (!snapshot || snapshot.agent.provider !== "codex") return empty;
   const home = process.env.PASEO_HOME || join(homedir(), ".paseo"), agents = join(home, "agents");
   let thread: string | undefined;

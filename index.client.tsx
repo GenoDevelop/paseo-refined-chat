@@ -313,9 +313,8 @@ export default function contribute(client: PluginClientContext) {
       // message with an attachment it cannot show is left to the host.
       if (images.hasUnrenderable) return undefined;
       if (images.uris.length === 0 && images.files.length === 0 && (isHiddenCodexReply(item.messageId, item.text) || isHiddenPlanMessage(item.messageId, item.text))) return { items: [] };
-      // Image-only prompts can use the enhanced card when the host supplies attachments.
-      // Older hosts without attachment data keep their native image-only bubble.
-      if (item.text.trim() === "" && images.uris.length === 0 && images.files.length === 0) return undefined;
+      // Identified image-only prompts can recover attachments through daemon history.
+      if (item.text.trim() === "" && images.uris.length === 0 && images.files.length === 0 && !item.messageId) return undefined;
       // `messageId` rides along so the renderer can carry the host's own
       // `data-history-row-id`, which is the id the chat outline scrolls to.
       // Replacing the item leaves the outline nothing to find otherwise.

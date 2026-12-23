@@ -20,7 +20,6 @@ export function PromptAttachment({ file, tokens }: { file: PromptImageFile; toke
       {result?.dataUri ? <Image source={{ uri: result.dataUri }} style={{ width: 96, height: 72, borderRadius: 6, backgroundColor: tokens.userBorder }} resizeMode="contain" />
         : <View style={{ width: 96, minHeight: 72, justifyContent: "center", padding: 6, borderRadius: 6, backgroundColor: tokens.userBorder }}><Text style={{ color: tokens.userTextMuted, fontSize: tokens.fs(10) }}>{result?.error || "Loading image..."}</Text></View>}
     </Pressable>
-    <Text numberOfLines={1} style={{ color: tokens.userTextMuted, fontSize: tokens.fs(10) }}>{file.fileName}</Text>
     {expanded && result?.dataUri && <ImageViewer visible uri={result.dataUri} label={file.fileName} details={details} width={result.width} height={result.height} onClose={() => setExpanded(false)} />}
   </View>;
 }

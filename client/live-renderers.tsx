@@ -1043,27 +1043,28 @@ export function LiveUserMessageRenderer({
 }: PluginTimelineItemProps<LiveUserMessagePayload>) {
   const loadPromptImages = useRpc(promptImagesRpc);
   const [recoveredImages, setRecoveredImages] = useState<string[]>([]);
+  const [officialImages, setOfficialImages] = useState<PromptImageFile[]>([]);
   const [imageDetails, setImageDetails] = useState<Array<{ width: number | null; height: number | null; bytes: number }>>([]);
   const promptTime = timestamp.getTime();
   useEffect(() => {
     let cancelled = false, timer: ReturnType<typeof setTimeout> | undefined;
-    setRecoveredImages([]); setImageDetails([]);
+    setRecoveredImages([]); setOfficialImages([]); setImageDetails([]);
     if (item.data.images?.length || item.data.imageFiles?.length) return;
     async function load(attempt: number) {
       try {
-        const result = await loadPromptImages({ agentId, text: item.data.text, timestamp: promptTime });
+        const result = await loadPromptImages({ agentId, text: item.data.text, timestamp: promptTime, messageId: item.data.messageId });
         if (cancelled) return;
-        setRecoveredImages(result.images); setImageDetails(result.imageDetails || []);
+        setRecoveredImages(result.images); setOfficialImages(result.imageFiles || []); setImageDetails(result.imageDetails || []);
         if (!result.matched && attempt < 3 && Date.now() - promptTime < 60000) timer = setTimeout(() => void load(attempt + 1), 2000);
       } catch { /* Ordinary prompts and unsupported providers keep their text. */ }
     }
     void load(0);
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
-  }, [agentId, item.data.text, item.data.images, item.data.imageFiles, promptTime, loadPromptImages]);
+  }, [agentId, item.data.text, item.data.images, item.data.imageFiles, item.data.messageId, promptTime, loadPromptImages]);
   const preferences = useEnhancerPreferences();
   const matchesAsk = useIsCodexAskReply(agentId, item.data.text);
-  const hiddenPlan = useHiddenPlanMessage(agentId, item.data.messageId, item.data.text, Boolean(item.data.images?.length || item.data.imageFiles?.length));
-  const hiddenAskReply = (matchesAsk || hiddenPlan) && !item.data.images?.length && !item.data.imageFiles?.length;
+  const hiddenPlan = useHiddenPlanMessage(agentId, item.data.messageId, item.data.text, Boolean(item.data.images?.length || item.data.imageFiles?.length || officialImages.length));
+  const hiddenAskReply = (matchesAsk || hiddenPlan) && !item.data.images?.length && !item.data.imageFiles?.length && !officialImages.length;
   useEffect(() => {
     if (hiddenAskReply) noteCodexAskReply(agentId, item.data.messageId, item.data.text);
   }, [hiddenAskReply, agentId, item.data.messageId, item.data.text]);
@@ -1132,7 +1133,7 @@ export function LiveUserMessageRenderer({
       ) : (
         <UserMessage
           text={item.data.text}
-          imageFiles={item.data.imageFiles}
+          imageFiles={item.data.imageFiles?.length ? item.data.imageFiles : officialImages}
           images={item.data.images?.length ? item.data.images : recoveredImages}
           imageDetails={item.data.images?.length ? undefined : imageDetails}
           timestamp={timestamp}

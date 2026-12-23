@@ -241,7 +241,7 @@ export function UserMessage({
             </Pop>
           </Pressable>
         </View>
-        {Platform.OS !== "ios" || (plan && folded) ? (
+        {text.trim() ? (Platform.OS !== "ios" || (plan && folded) ? (
           <Text
           selectable
           style={styles.text}
@@ -253,7 +253,7 @@ export function UserMessage({
           <IOSSelectableProse markdown={text.replace(/([\\`*_{}\[\]()#+.!>|~-])/g, "\\$1")} textStyle={styles.text}>
             <Text selectable style={styles.text}>{text}</Text>
           </IOSSelectableProse>
-        )}
+        )) : null}
         {plan ? (
           <FoldBar
             hidden={plan.hidden}
