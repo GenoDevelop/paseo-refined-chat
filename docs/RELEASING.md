@@ -25,6 +25,7 @@ declares ID `refined-chat` with a compatible Paseo minimum.
 ```powershell
 npm ci
 npm run typecheck
+npm test
 ```
 
 Then separately check the same dependency preparation used when installing
@@ -32,6 +33,7 @@ the plugin from Git:
 
 ```powershell
 npm ci --omit=dev --ignore-scripts
+node scripts/build-pdf-worker.cjs
 ```
 
 Note: this removes local development dependencies (including TypeScript) from
@@ -116,8 +118,8 @@ until it is submitted again. Approved: v0.5.0, listed as
 
 An update does not need the form. Fork `getpaseo/plugins` and open a pull request
 that changes `artifact.commit` and `repository.commit` in
-`plugins/genodevelop/refined-chat.json` to the tagged commit. The registry's
-reviewer is an automated agent that runs every 30 minutes, reads the pinned
-source, fills in the dates itself and merges. v0.5.0 went this way (registry
+`plugins/genodevelop/refined-chat.json` to the tagged commit. Use the matching tag in `artifact.tag` when pinning a release tag. Keep the
+submission and publication dates unchanged. The registry reviewer decides
+whether to approve the new revision. v0.5.0 went this way (registry
 PR #1650). The same record holds the
 `categories`, which the maintainers edit by hand.

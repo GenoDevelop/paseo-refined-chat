@@ -16,22 +16,17 @@ export interface FileLink {
  * not one, and keeps its own behaviour; so does an empty link.
  */
 export function parseFileLink(href: string): FileLink | null {
-  const sandbox = sandboxFilePath(href);
-  if (sandbox !== null) return { path: sandbox, line: null, anchor: null };
   const text = href.trim();
-  if (text === "" || text.startsWith("//")) return null;
-  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(text)) return null;
-  if (/^[\\/~]/.test(text)) return null;
-
   const hash = text.indexOf("#");
   const query = text.search(/[?#]/);
-  let path = query === -1 ? text : text.slice(0, query);
-  try {
-    path = decodeURIComponent(path);
-  } catch {
-    // A stray `%` stays as typed.
+  const raw = query === -1 ? text : text.slice(0, query);
+  const sandbox = sandboxFilePath(raw);
+  let path = sandbox ?? raw;
+  if (sandbox === null) {
+    try { path = decodeURIComponent(raw); } catch { /* A stray percent stays as typed. */ }
+    if (/^(?:[a-zA-Z][a-zA-Z0-9+.-]*:|[\\/~])/.test(path)) return null;
   }
-  if (/[\\/]$/.test(path)) return null;
+  if (/[\\/]$|[\u0000-\u001f\u007f]/.test(path)) return null;
 
   let fragment = hash === -1 ? "" : text.slice(hash + 1);
   try {

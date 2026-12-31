@@ -1,15 +1,18 @@
+import { formatDuration } from "./duration";
+import { searchableHeader, useCardLayout } from "./card-layout";
+import { useReducedMotion } from "./reduced-motion";
 import React, { useState, useMemo, useCallback, useEffect, useRef } from "react";
 import { saveCardState, savedCardState } from "../card-state";
-import { View, Text, Pressable, StyleSheet, Animated } from "react-native";
+import { View, Text, Pressable, StyleSheet, Animated, Platform } from "react-native";
 import { Glyph } from "./glyph";
 import { frosted } from "./frosted";
 import { surfaceProps } from "./view-props";
 import { glowing } from "./glow";
-import { Glow, Rotate } from "./motion";
+import { Glow } from "./motion";
 import { PulseDot } from "./pulse-dot";
 import { Breathe } from "./breathe";
 import { radius } from "./theme-tokens";
-import { selectableSurface } from "./selection";
+import { Disclosure, cardFrame, headerFeedback, headerRow, toolCaption } from "./tool-ui";
 import { selectionSurface } from "./selection-actions";
 import type { ExtendedThemeTokens } from "./theme-tokens";
 import type { ReasoningTraceData, ReasoningStep } from "../../shared/contracts";
@@ -23,6 +26,7 @@ interface ReasoningTraceProps {
   autoCollapse?: boolean;
   /** Keeps the open state across being hidden and shown again; see `card-state`. */
   stateKey?: string;
+  rememberAutomatic?: boolean;
 }
 
 export function ReasoningTrace({
@@ -31,22 +35,38 @@ export function ReasoningTrace({
   defaultExpanded = false,
   autoCollapse = false,
   stateKey,
+  rememberAutomatic = true,
 }: ReasoningTraceProps) {
-  const restored = savedCardState(stateKey);
+  const saved = savedCardState(stateKey);
+  const reduced = useReducedMotion();
+  const restored = saved?.touched || rememberAutomatic ? saved : undefined;
   const [isExpanded, setIsExpanded] = useState(restored?.expanded ?? defaultExpanded);
   const [touched, setTouched] = useState(restored?.touched ?? false);
-  useEffect(
-    () => saveCardState(stateKey, { expanded: isExpanded, touched }),
-    [stateKey, isExpanded, touched],
-  );
+  useEffect(() => {
+    if (touched || rememberAutomatic) saveCardState(stateKey, { expanded: isExpanded, touched });
+  }, [stateKey, isExpanded, touched, rememberAutomatic]);
   const toggle = useCallback(() => {
     setTouched(true);
     setIsExpanded((previous) => !previous);
   }, []);
   const [activeStepId, setActiveStepId] = useState<string | null>(null);
 
-  const durationFormatted = (data.durationMs / 1000).toFixed(1);
+  const layout = useCardLayout(isExpanded, toggle);
+  const durationFormatted = formatDuration(data.durationMs);
   const isThinking = data.status === "thinking";
+
+  const title = isThinking
+    ? "Thinking in progress…"
+    : data.durationMs > 0
+      ? `Thought for ${durationFormatted}`
+      : "Reasoning summary";
+  const model = data.agentModel !== "Reasoning Trace" ? data.agentModel : "";
+  const meta = [
+    data.steps.length > 0 && `${data.steps.length} ${data.steps.length === 1 ? "step" : "steps"}`,
+    data.totalTokens > 0 && `${data.totalTokens.toLocaleString()} tokens`,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   // A trace that was open only because it streamed folds once the thought ends.
   const wasThinking = useRef(isThinking);
@@ -84,107 +104,56 @@ export function ReasoningTrace({
   const railHeight = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     const target = reachedIndex >= 0 ? (tickCentres[reachedIndex] ?? 0) : 0;
+    if (reduced) {
+      railHeight.setValue(target);
+      return;
+    }
     const animation = Animated.timing(railHeight, {
       toValue: target,
-      duration: 420,
+      duration: 220,
       useNativeDriver: false,
     });
     animation.start();
     return () => {
       animation.stop();
     };
-  }, [reachedIndex, tickCentres, railHeight]);
+  }, [reachedIndex, tickCentres, railHeight, reduced]);
 
   const styles = useMemo(
     () =>
       StyleSheet.create({
-        wrapper: {
-          marginVertical: 8,
-          borderRadius: radius.card,
-          backgroundColor: tokens.surfaceGlass,
-          borderWidth: 1,
-          borderColor: isThinking ? tokens.borderSubtle : tokens.borderSubtle,
-          overflow: "hidden",
-          ...tokens.boxShadow,
-          ...selectableSurface,
-        },
-        header: {
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "space-between",
-          paddingHorizontal: 14,
-          paddingVertical: 10,
-          backgroundColor: isThinking ? tokens.accentBg : tokens.surface1,
-        },
-        headerLeft: {
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 10,
+        wrapper: cardFrame(tokens),
+        heading: {
           flex: 1,
+          minWidth: 0,
+          flexDirection: "row",
+          flexWrap: "wrap",
+          alignItems: "center",
+          columnGap: 8,
+          rowGap: 2,
         },
         iconBubble: {
-          width: 22,
-          height: 22,
-          borderRadius: radius.block,
-          backgroundColor: tokens.surface2,
+          width: 20,
+          height: 20,
+          borderRadius: radius.chip,
+          backgroundColor: isThinking ? tokens.accentBg : tokens.surface2,
           alignItems: "center",
           justifyContent: "center",
         },
-        titleContainer: {
-          flexDirection: "column",
-          gap: 2,
-        },
-        titleRow: {
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 8,
-        },
         titleText: {
+          flexGrow: 1,
+          flexShrink: 1,
+          minWidth: 0,
+          ...(Platform.OS === "web" ? { overflowWrap: "anywhere" } : {}),
           fontFamily: tokens.fontUi,
-          fontSize: tokens.fs(13),
+          fontSize: tokens.fs(12.5),
           fontWeight: "600",
           color: tokens.foreground,
         },
-        badgeRow: {
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 6,
-          marginTop: 2,
-        },
-        badge: {
-          fontSize: tokens.fs(11),
-          fontFamily: tokens.fontUi,
-          paddingHorizontal: 5,
-          paddingVertical: 1,
-          borderRadius: radius.chip,
-          backgroundColor: tokens.surface2,
-          color: tokens.foregroundMuted,
-        },
-        modelBadge: {
-          fontSize: tokens.fs(11),
-          fontFamily: tokens.fontUi,
-          color: tokens.foregroundMuted,
-        },
-        headerRight: {
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 8,
-        },
-        statusRow: {
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 6,
-        },
-        statusText: {
-          fontFamily: tokens.fontUi,
-          fontSize: tokens.fs(11),
-          fontWeight: "600",
-          color: tokens.accent,
-        },
         body: {
-          paddingHorizontal: 16,
-          paddingTop: 12,
-          paddingBottom: 16,
+          paddingHorizontal: 12,
+          paddingTop: 8,
+          paddingBottom: 4,
           borderTopWidth: 1,
           borderTopColor: tokens.borderSubtle,
           backgroundColor: tokens.surfaceGlass,
@@ -201,7 +170,7 @@ export function ReasoningTrace({
           backgroundColor: tokens.borderSubtle,
         },
         stepItem: {
-          marginBottom: 16,
+          marginBottom: 10,
           position: "relative",
         },
         stepDot: {
@@ -226,6 +195,7 @@ export function ReasoningTrace({
           flex: 1,
         },
         stepTitle: {
+          flexShrink: 1,
           fontFamily: tokens.fontUi,
           fontSize: tokens.fs(13),
           fontWeight: "600",
@@ -246,7 +216,7 @@ export function ReasoningTrace({
         footer: {
           flexDirection: "row",
           alignItems: "center",
-          justifyContent: "space-between",
+          justifyContent: "flex-end",
           paddingTop: 8,
           marginTop: 8,
           borderTopWidth: 1,
@@ -269,70 +239,53 @@ export function ReasoningTrace({
   return (
     <View
       {...surfaceProps(frosted, glowing(tokens.isDark), selectionSurface)}
+      ref={layout.ref}
       style={styles.wrapper}
     >
-      <Pressable onPress={toggle} style={styles.header}>
-        <View style={styles.headerLeft}>
-          <View style={styles.iconBubble}>
-            <Breathe active={isThinking}>
-              <Glyph
-                name="Brain"
-                size={13}
-                color={isThinking ? tokens.accent : tokens.foregroundMuted}
-              />
-            </Breathe>
-          </View>
-          <View style={styles.titleContainer}>
-            <View style={styles.titleRow}>
-              <Text selectable style={styles.titleText}>
-                {isThinking
-                  ? "Thinking in progress…"
-                  : data.durationMs > 0
-                    ? `Thought for ${durationFormatted}s`
-                    : "Reasoning summary"}
-              </Text>
-            </View>
-            <View style={styles.badgeRow}>
-              {data.agentModel && data.agentModel !== "Reasoning Trace" ? (
-                <Text selectable style={styles.modelBadge}>
-                  {data.agentModel}
-                </Text>
-              ) : null}
-              {data.steps.length > 0 ? (
-                <Text selectable style={styles.badge}>
-                  {data.steps.length} steps
-                </Text>
-              ) : null}
-              {data.totalTokens > 0 ? (
-                <Text selectable style={styles.badge}>
-                  {data.totalTokens.toLocaleString()} tokens
-                </Text>
-              ) : null}
-            </View>
-          </View>
+      <Pressable
+        {...searchableHeader}
+        accessibilityRole="button"
+        aria-expanded={isExpanded}
+        accessibilityState={{ expanded: isExpanded }}
+        accessibilityLabel={[title, model, meta].filter(Boolean).join(", ")}
+        onPress={toggle}
+        style={(state) => [
+          headerRow,
+          { backgroundColor: tokens.surface1 },
+          headerFeedback(tokens, state),
+        ]}
+      >
+        <View style={styles.iconBubble}>
+          <Breathe active={isThinking}>
+            <Glyph
+              name="Brain"
+              size={14}
+              color={isThinking ? tokens.accent : tokens.foregroundMuted}
+            />
+          </Breathe>
         </View>
-
-        <View style={styles.headerRight}>
-          {/* A badge is for an active or failed state. A finished trace already
-              says so through its duration and token count, so a green
-              "Completed" pill only adds colour. */}
-          {isThinking ? (
-            <View style={styles.statusRow}>
-              <PulseDot color={tokens.accent} size={6} />
-              <Text selectable style={styles.statusText}>
-                Reasoning
-              </Text>
-            </View>
+        <View style={styles.heading}>
+          <Text selectable numberOfLines={2} style={styles.titleText}>
+            {title}
+          </Text>
+          {model ? (
+            <Text selectable numberOfLines={1} style={toolCaption(tokens)}>
+              {model}
+            </Text>
           ) : null}
-          <Rotate active={isExpanded}>
-            <Glyph name="ChevronDown" size={16} color={tokens.foregroundMuted} />
-          </Rotate>
+          {meta ? (
+            <Text selectable style={toolCaption(tokens)}>
+              {meta}
+            </Text>
+          ) : null}
         </View>
+        {isThinking && <PulseDot color={tokens.accent} size={5} />}
+        <Disclosure expanded={isExpanded} tokens={tokens} />
       </Pressable>
 
       {isExpanded && (
         <View style={styles.body}>
-          <View style={styles.timelineContainer}>
+          <View onLayout={layout.measure} style={styles.timelineContainer}>
             <Animated.View style={[styles.timelineRail, { height: railHeight }]} />
 
             {data.steps.map((step, stepIndex) => {
@@ -364,6 +317,9 @@ export function ReasoningTrace({
                   </View>
 
                   <Pressable
+                    disabled={!step.codeSnippet || isStepActive}
+                    accessibilityRole={step.codeSnippet ? "button" : undefined}
+                    accessibilityState={step.codeSnippet ? { expanded: isDetailOpen } : undefined}
                     onPress={() => setActiveStepId(activeStepId === step.id ? null : step.id)}
                     style={styles.stepHeader}
                   >
@@ -374,7 +330,7 @@ export function ReasoningTrace({
                     </View>
                     {step.durationMs ? (
                       <Text selectable style={styles.stepDuration}>
-                        {(step.durationMs / 1000).toFixed(1)}s
+                        {formatDuration(step.durationMs)}
                       </Text>
                     ) : null}
                   </Pressable>
@@ -399,28 +355,22 @@ export function ReasoningTrace({
             })}
           </View>
 
-          <View style={styles.footer}>
-            <Text selectable style={styles.footerText}>
-              Total Tokens: {data.totalTokens}
-            </Text>
-            {/* The fold control also lives at the bottom edge: a stream that
-                ran long puts the header a screen away. */}
-            <Pressable
-              onPress={() => {
-                setTouched(true);
-                setIsExpanded(false);
-              }}
-              style={styles.collapseLink}
-              hitSlop={6}
-              accessibilityRole="button"
-              accessibilityLabel="Collapse"
-            >
-              <Text selectable={false} style={styles.footerText}>
-                Collapse
-              </Text>
-              <Glyph name="ChevronUp" size={13} color={tokens.foregroundSubtle} />
-            </Pressable>
-          </View>
+          {layout.long && (
+            <View style={styles.footer}>
+              <Pressable
+                onPress={layout.collapse}
+                style={styles.collapseLink}
+                hitSlop={6}
+                accessibilityRole="button"
+                accessibilityLabel="Collapse"
+              >
+                <Text selectable={false} style={styles.footerText}>
+                  Collapse
+                </Text>
+                <Glyph name="ChevronUp" size={13} color={tokens.foregroundSubtle} />
+              </Pressable>
+            </View>
+          )}
         </View>
       )}
     </View>

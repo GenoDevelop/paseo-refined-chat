@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import { Platform } from "react-native";
 import type { TextProps, ViewProps } from "react-native";
 import { copyText } from "@getpaseo/plugin/client/react-native";
+import { composerFor } from "./chat-pane";
 import { domFontStack, radius } from "./theme-tokens";
 import type { ExtendedThemeTokens } from "./theme-tokens";
 
@@ -45,13 +46,12 @@ export const selectionCodeText = { dataSet: { bccode: true } } as unknown as Tex
 
 const SURFACE_SELECTOR = "[data-bcselection]";
 const CODE_SELECTOR = "[data-bccode]";
-/** The host composer input carries `dataSet={{ composerInput: "" }}`. */
-const COMPOSER_SELECTOR = "[data-composer-input]";
 
 const GAP = 8;
 const RESET_LABEL_MS = 1400;
 
 interface Snapshot {
+  surface: Element;
   text: string;
   isCode: boolean;
   rect: DOMRect;
@@ -71,8 +71,8 @@ function readSelection(): Snapshot | null {
   const selection = window.getSelection();
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return null;
 
-  const text = selection.toString().trim();
-  if (!text) return null;
+  const text = selection.toString();
+  if (!text.trim()) return null;
 
   const anchor = elementOf(selection.anchorNode)?.closest(SURFACE_SELECTOR);
   const focus = elementOf(selection.focusNode)?.closest(SURFACE_SELECTOR);
@@ -84,12 +84,16 @@ function readSelection(): Snapshot | null {
   if (!rect || (rect.width === 0 && rect.height === 0)) return null;
 
   const isCode = Boolean(elementOf(range.commonAncestorContainer)?.closest(CODE_SELECTOR));
-  return { text, isCode, rect };
+  return { surface: anchor, text: isCode ? text : text.trim(), isCode, rect };
 }
 
 /** Markdown the composer can carry: a fence for code, a blockquote for prose. */
-function quote(snapshot: Snapshot): string {
-  if (snapshot.isCode) return "```\n" + snapshot.text + "\n```\n\n";
+function quote(snapshot: Pick<Snapshot, "text" | "isCode">): string {
+  if (snapshot.isCode) {
+    const ticks = snapshot.text.match(/`+/g) ?? [];
+    const fence = "`".repeat(ticks.reduce((n, run) => Math.max(n, run.length + 1), 3));
+    return fence + "\n" + snapshot.text + "\n" + fence + "\n\n";
+  }
   return (
     snapshot.text
       .split("\n")
@@ -98,11 +102,23 @@ function quote(snapshot: Snapshot): string {
   );
 }
 
-function composerInput(): HTMLTextAreaElement | HTMLInputElement | null {
-  const marked = document.querySelector(COMPOSER_SELECTOR);
-  if (!marked) return null;
-  if (marked instanceof HTMLTextAreaElement || marked instanceof HTMLInputElement) return marked;
-  return marked.querySelector("textarea, input");
+export interface QuoteComposer {
+  readonly prompt: string;
+  setPrompt(text: string): void;
+}
+
+/** Native selection has no access to the draft's cursor. Preserve the whole draft. */
+export function appendQuote(composers: readonly QuoteComposer[], text: string, isCode: boolean): boolean {
+  if (!text.trim() || composers.length !== 1) return false;
+  const composer = composers[0]!;
+  try {
+    const draft = composer.prompt;
+    const gap = !draft || draft.endsWith("\n\n") ? "" : draft.endsWith("\n") ? "\n" : "\n\n";
+    composer.setPrompt(draft + gap + quote({ text, isCode }));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -116,8 +132,8 @@ function composerInput(): HTMLTextAreaElement | HTMLInputElement | null {
  * send stays behind — hence the native setter plus a bubbling `input` event as
  * the fallback, and a value check before either path claims success.
  */
-function insertIntoComposer(snippet: string): boolean {
-  const input = composerInput();
+function insertIntoComposer(snapshot: Snapshot): boolean {
+  const input = composerFor(snapshot.surface);
   if (!input) return false;
 
   const before = input.value;
@@ -127,17 +143,25 @@ function insertIntoComposer(snippet: string): boolean {
   // A quote needs a blank line above it or the previous paragraph absorbs it.
   const lead =
     head.length === 0 || head.endsWith("\n\n") ? "" : head.endsWith("\n") ? "\n" : "\n\n";
-  const insert = lead + snippet;
+  const insert = lead + quote(snapshot);
   const next = head + insert + before.slice(end);
   const caret = head.length + insert.length;
 
   input.focus();
+  // insertText targets whatever actually gained focus, which may have changed.
+  if (document.activeElement !== input || input.value !== before) return false;
   input.setSelectionRange(start, end);
-  if (document.execCommand("insertText", false, insert) && input.value === next) {
+  try {
+    document.execCommand?.("insertText", false, insert);
+  } catch {
+    // A host may expose execCommand but reject it. Try the input setter below.
+  }
+  if (input.value === next) {
     input.setSelectionRange(caret, caret);
     return true;
   }
 
+  if (document.activeElement !== input || input.value !== before) return false;
   const prototype =
     input instanceof HTMLTextAreaElement
       ? HTMLTextAreaElement.prototype
@@ -178,10 +202,14 @@ const BAR_CSS = `
   font: inherit;
   font-weight: 500;
   letter-spacing: 0.1px;
+  min-height: 28px;
   padding: 4px 9px;
   white-space: nowrap;
   /* No shrinking: a squeezed button overlaps its neighbour's label. */
   flex: 0 0 auto;
+}
+@media (pointer: coarse) {
+  .btn { min-height: 38px; }
 }
 `;
 
@@ -221,6 +249,7 @@ function createBar(): Bar {
   shadow.appendChild(bar);
 
   let labelTimer = 0;
+  let operation = 0;
   let hoverColor = "";
 
   const makeButton = (label: string, onPress: (button: HTMLButtonElement) => void) => {
@@ -240,35 +269,37 @@ function createBar(): Bar {
     return button;
   };
 
-  const flash = (button: HTMLButtonElement, label: string) => {
-    button.textContent = label;
+  const reset = () => {
+    operation++;
+    if (!labelTimer) return;
     window.clearTimeout(labelTimer);
-    labelTimer = window.setTimeout(() => {
-      for (const candidate of [copyButton, addButton]) {
-        candidate.textContent = candidate.dataset.label ?? "";
-      }
-    }, RESET_LABEL_MS);
+    labelTimer = 0;
+    for (const candidate of [copyButton, addButton]) {
+      candidate.textContent = candidate.dataset.label ?? "";
+    }
   };
 
-  const copyButton = makeButton("Copy", (button) => {
-    const snapshot = readSelection();
-    if (!snapshot) return;
-    void copyText(snapshot.text);
-    flash(button, "Copied");
-  });
+  const flash = (button: HTMLButtonElement, label: string) => {
+    button.textContent = label;
+    labelTimer = window.setTimeout(reset, RESET_LABEL_MS);
+  };
 
-  const addButton = makeButton("Add to chat", (button) => {
+  const act = async (button: HTMLButtonElement, add: boolean) => {
     const snapshot = readSelection();
     if (!snapshot) return;
-    if (insertIntoComposer(quote(snapshot))) {
-      flash(button, "Added");
-      return;
+    reset();
+    const ticket = operation;
+    if (add && insertIntoComposer(snapshot)) return flash(button, "Added");
+    try {
+      // Add to chat keeps a clipboard fallback when no local composer is available.
+      await copyText(snapshot.text);
+      if (ticket === operation) flash(button, add ? "Copied instead" : "Copied");
+    } catch {
+      if (ticket === operation) flash(button, "Copy failed");
     }
-    // No composer on screen — the snippet still reaches the clipboard, and the
-    // label says which of the two actions actually happened.
-    void copyText(snapshot.text);
-    flash(button, "Copied instead");
-  });
+  };
+  const copyButton = makeButton("Copy", (button) => void act(button, false));
+  const addButton = makeButton("Add to chat", (button) => void act(button, true));
 
   // The bar keeps the selection alive: a press inside it must not move the
   // caret, or `window.getSelection()` is empty by the time the click lands.
@@ -309,10 +340,11 @@ function createBar(): Bar {
       host.style.setProperty("top", `${Math.round(top)}px`, "important");
     },
     hide() {
+      reset();
       host.style.setProperty("display", "none", "important");
     },
     dispose() {
-      window.clearTimeout(labelTimer);
+      reset();
       bar.removeEventListener("mousedown", holdSelection);
       host.remove();
     },

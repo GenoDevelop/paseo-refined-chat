@@ -6,7 +6,29 @@ const moduleUnderTest = { exports: {} };
 const js = ts.transpileModule(fs.readFileSync(require.resolve("../client/components/ios-selectable-prose.tsx"), "utf8"), {
   compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
-new Function("exports", "require", "module", js)(moduleUnderTest.exports, name => name === "react/jsx-runtime" ? require(name) : {}, moduleUnderTest);
+function markdownModule(name, imports = {}) {
+  const target = {};
+  const code = ts.transpileModule(fs.readFileSync("client/components/markdown/" + name + ".ts", "utf8"), {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  new Function("exports", "require", code)(target, id => imports[id] || {});
+  return target;
+}
+const styles = markdownModule("link-style", { "react-native": { Platform: { OS: "ios" } }, "../glyph": { BRAND_PATHS: { GitHub: {d:""} } } });
+const support = {
+  "./markdown/hex-color": markdownModule("hex-color"),
+  "./markdown/file-path": markdownModule("file-path", { "./link-style": styles }),
+  "react/jsx-runtime": require("react/jsx-runtime"),
+};
+new Function("exports", "require", "module", js)(moduleUnderTest.exports, name => support[name] || {}, moduleUnderTest);
+test("The iOS selectable prose view leaves nested files and color actions to Refined Chat", () => {
+  for (const [kind, text] of [["codeSpan", "app.ts:42"], ["codeSpan", "README.md"], ["text", "Color #abc"], ["codeSpan", "#abcdef"]]) {
+    const spans = [{kind: "strong", spans: [{kind, text}]}];
+    assert.equal(moduleUnderTest.exports.selectableProseMarkdown(spans), null);
+  }
+  assert.equal(styles.labelMisleads("github.com", "https://other.example/"), true);
+  assert.equal(styles.labelMisleads("github.com", "https://docs.github.com/"), false);
+});
 const { findNativeProse } = moduleUnderTest.exports;
 test("Headings, lists and quotes can join prose while interactive and unsupported blocks remain boundaries", () => {
   const { isSelectableProseBlock } = moduleUnderTest.exports;

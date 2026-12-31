@@ -9,11 +9,13 @@
  * survives as text, and a construct that starts but never finishes degrades to
  * a `plain` block holding its own source verbatim.
  *
- * Pure module: no React, no runtime imports.
+ * Pure module: no React or host dependencies.
  */
 
-/** One inline run. `text` is the only leaf; every other kind carries runs. */
+import { codexSectionHeader, markerText, memoryReference, readCodexMarker, type CodexMarker } from "./codex-marker";
+
 export type MdInline =
+  | CodexMarker
   | { kind: "text"; text: string }
   | { kind: "codeSpan"; text: string }
   | { kind: "strong"; spans: MdInline[] }
@@ -70,9 +72,10 @@ const TRAILING_SPACE_RE = /[ \t]+$/;
 // ASCII punctuation is exactly what a backslash may escape in markdown.
 const ESCAPABLE_RE = /[!-\/:-@\[-`{-~]/;
 // Sticky, so a candidate is tested in place instead of slicing the line.
-const URL_RE = /(?:https?:\/\/|www\.)[^\s<>()[\]]+/y;
+const URL_RE = /(?:https?:\/\/|www\.)[^\s<>()[\]【\ue200]+/y;
 const IMAGE_RE = /!\[([^\]]*)\]\(([^)]*)\)/g;
 const IMAGE_PARAGRAPH_RE = /^(?:\s*!\[[^\]]*\]\([^)]*\))+\s*$/;
+const MEMORY_START = /^\s*(?:<oai-mem-citation>|\[oai-mem-citation\])/;
 
 /** Emphasis inside emphasis is rare and cheap to bound; deeper text stays flat. */
 const MAX_INLINE_DEPTH = 4;
@@ -88,8 +91,52 @@ const HARD_BREAK_RE = /(?: {2,}|\\)$/;
 export function parseMarkdown(text: string, starts?: number[]): MdBlock[] {
   const lines = text.replace(/\r\n?/g, "\n").split("\n");
   const blocks: MdBlock[] = [];
+  parseBlocks(lines, blocks, starts, 0);
+  return blocks;
+}
+
+export interface MarkdownSnapshot {
+  text: string;
+  blocks: MdBlock[];
+  starts: number[];
+  /** Source lines consumed as closing delimiters, excluded from native prose. */
+  sectionEnds: number[];
+  resume: { offset: number; line: number; block: number };
+}
+
+/**
+ * Keep just the last snapshot for one reply. Only append-only updates can
+ * reuse earlier blocks. An edit, a rewind or a different reply starts afresh.
+ */
+export function parseMarkdownStream(text: string, previous?: MarkdownSnapshot): MarkdownSnapshot {
+  if (previous?.text === text) return previous;
+  const prefix = previous && text.startsWith(previous.text) ? previous : undefined;
+  const { offset: start, line, block } = prefix?.resume ?? { offset: 0, line: 0, block: 0 };
+  // The next chunk can complete a CRLF at a committed fence boundary.
+  const offset = text[start - 1] === "\r" && text[start] === "\n" ? start + 1 : start;
+  const blocks = prefix ? prefix.blocks.slice(0, block) : [];
+  const starts = prefix ? prefix.starts.slice(0, block) : [];
+  const sectionEnds = prefix ? prefix.sectionEnds.filter(end => end < line) : [];
+  const lines = text.slice(offset).replace(/\r\n?/g, "\n").split("\n");
+  const next = parseBlocks(lines, blocks, starts, line, sectionEnds);
+
+  // Offsets index the original text, including CRLF pairs split across updates.
+  let nextOffset = offset;
+  for (let i = 0; i < next.index; i++) {
+    nextOffset += lines[i]!.length;
+    nextOffset += text.startsWith("\r\n", nextOffset) ? 2 : 1;
+  }
+  return { text, blocks, starts, sectionEnds, resume: { offset: nextOffset, line: line + next.index, block: next.block } };
+}
+
+function parseBlocks(
+  lines: string[], blocks: MdBlock[], starts: number[] | undefined, firstLine: number,
+  sectionEnds?: number[], inSection = false,
+) {
   let index = 0;
-  let opened = 0;
+  let opened = firstLine;
+  let resumeIndex = 0;
+  let resumeBlock = blocks.length;
 
   while (index < lines.length) {
     // Whatever the previous pass added opened on the line that pass began with.
@@ -99,11 +146,41 @@ export function parseMarkdown(text: string, starts?: number[]): MdBlock[] {
       index++;
       continue;
     }
-    opened = index;
+    // The last line can still change, and a table delimiter can reclassify
+    // the line before it. Revisit the block immediately before both. Record
+    // parser passes because one pass may emit zero items or several images.
+    if (index < lines.length - 2) {
+      resumeIndex = index;
+      resumeBlock = blocks.length;
+    }
+    opened = firstLine + index;
 
     const fence = FENCE_RE.exec(line);
     if (fence !== null) {
       index = readFence(lines, index, fence, blocks);
+      // A closing fence followed by a newline is final. A long source
+      // listing need not be scanned again while the next paragraph streams.
+      if (index < lines.length) {
+        resumeIndex = index;
+        resumeBlock = blocks.length;
+      }
+      continue;
+    }
+
+    const section = !inSection && codexSectionHeader(line);
+    if (section) {
+      // Keep the entire section in the streaming tail until the closing line
+      // arrives. Its body uses normal Markdown, including literal code fences.
+      const end = sectionEnd(lines, index + 1);
+      if (end === -1) {
+        blocks.push({ kind: "plain", text: lines.slice(index).join("\n") });
+        break;
+      }
+      blocks.push({ kind: "paragraph", spans: [section] });
+      starts?.push(opened);
+      parseBlocks(lines.slice(index + 1, end), blocks, starts, opened + 1, sectionEnds, true);
+      sectionEnds?.push(firstLine + end);
+      index = end + 1;
       continue;
     }
 
@@ -142,7 +219,7 @@ export function parseMarkdown(text: string, starts?: number[]): MdBlock[] {
   }
 
   while (starts && starts.length < blocks.length) starts.push(opened);
-  return blocks;
+  return { index: resumeIndex, block: resumeBlock };
 }
 
 /** True when the line at `index` opens a block, so a paragraph must stop short of it. */
@@ -155,7 +232,18 @@ function startsBlock(lines: string[], index: number): boolean {
   if (QUOTE_RE.test(line)) return true;
   if (BULLET_RE.test(line)) return true;
   if (ORDERED_RE.test(line)) return true;
+  if (codexSectionHeader(line) || MEMORY_START.test(line)) return true;
   return isTableStart(lines, index);
+}
+
+function sectionEnd(lines: string[], start: number): number {
+  for (let i = start; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (line.trim() === ":::") return i;
+    const fence = FENCE_RE.exec(line);
+    if (fence) i = readFence(lines, i, fence, []) - 1;
+  }
+  return -1;
 }
 
 /**
@@ -267,7 +355,8 @@ function readList(lines: string[], start: number, out: MdBlock[]): number {
 
     // A rule, a heading or a fence ends the list rather than being swallowed as
     // item text: losing a code block inside a bullet is worse than ending early.
-    if (RULE_RE.test(raw) || HEADING_RE.test(raw) || FENCE_RE.test(raw)) break;
+    if (RULE_RE.test(raw) || HEADING_RE.test(raw) || FENCE_RE.test(raw) ||
+        codexSectionHeader(raw) || MEMORY_START.test(raw)) break;
 
     const bullet = BULLET_RE.exec(raw);
     const ordered = bullet === null ? ORDERED_RE.exec(raw) : null;
@@ -469,6 +558,7 @@ function splitCells(line: string): string[] {
 function readParagraph(lines: string[], start: number, out: MdBlock[]): number {
   const collected: string[] = [];
   let index = start;
+  const memory = MEMORY_START.test(lines[start] ?? "");
 
   while (index < lines.length) {
     if (index > start && startsBlock(lines, index)) break;
@@ -476,9 +566,17 @@ function readParagraph(lines: string[], start: number, out: MdBlock[]): number {
     if (raw.trim() === "") break;
     collected.push(raw);
     index++;
+    if (memory && raw.trimEnd().endsWith("</oai-mem-citation>")) break;
   }
 
   if (collected.length === 0) return start + 1;
+  if (memory) {
+    const marker = memoryReference(collected.join("\n"));
+    if (marker) {
+      out.push({ kind: "paragraph", spans: [marker] });
+      return index;
+    }
+  }
   const joined = joinSoft(collected);
   if (IMAGE_PARAGRAPH_RE.test(joined)) {
     for (const match of joined.matchAll(IMAGE_RE)) {
@@ -515,7 +613,7 @@ function isWordChar(ch: string): boolean {
  * characters the author typed, so `2 * 3 * 4` and a stray `**` read as prose
  * rather than vanishing into an unfinished span.
  */
-function parseInline(src: string, depth = 0): MdInline[] {
+function parseInline(src: string, depth = 0, allowMarkers = true): MdInline[] {
   if (src === "") return [];
   if (depth >= MAX_INLINE_DEPTH) return [{ kind: "text", text: src }];
 
@@ -560,6 +658,36 @@ function parseInline(src: string, depth = 0): MdInline[] {
       }
     }
 
+    if (allowMarkers && (ch === "<" || ch === "[") &&
+        (src.startsWith("<oai-mem-citation>", index) || src.startsWith("[oai-mem-citation]", index))) {
+      const close = "</oai-mem-citation>";
+      const end = src.indexOf(close, index);
+      if (end !== -1) {
+        const marker = memoryReference(src.slice(index, end + close.length));
+        if (marker) {
+          flush();
+          out.push(marker);
+          index = end + close.length;
+          continue;
+        }
+      }
+    }
+
+    if (allowMarkers && (ch === ":" || ch === "【" || ch === "\ue200")) {
+      const match = readCodexMarker(src, index);
+      if (match) {
+        if (match.marker) {
+          flush();
+          if (out[out.length - 1]?.kind === "marker") out.push({ kind: "text", text: " " });
+          out.push(match.marker);
+        } else {
+          buffer += src.slice(index, match.end);
+        }
+        index = match.end;
+        continue;
+      }
+    }
+
     // `***both***` is bold and italic at once. It is tested before the `**`
     // branch, which would close on the third star and leave a stray marker.
     if (ch === "*" && src[index + 1] === "*" && src[index + 2] === "*") {
@@ -568,7 +696,7 @@ function parseInline(src: string, depth = 0): MdInline[] {
         flush();
         out.push({
           kind: "strong",
-          spans: [{ kind: "emphasis", spans: parseInline(src.slice(index + 3, close), depth + 2) }],
+          spans: [{ kind: "emphasis", spans: parseInline(src.slice(index + 3, close), depth + 2, allowMarkers) }],
         });
         index = close + 3;
         continue;
@@ -586,7 +714,7 @@ function parseInline(src: string, depth = 0): MdInline[] {
         (src[close - 1] ?? " ").trim() !== ""
       ) {
         flush();
-        out.push({ kind: "mark", spans: parseInline(src.slice(index + 2, close), depth + 1) });
+        out.push({ kind: "mark", spans: parseInline(src.slice(index + 2, close), depth + 1, allowMarkers) });
         index = close + 2;
         continue;
       }
@@ -598,7 +726,7 @@ function parseInline(src: string, depth = 0): MdInline[] {
         flush();
         out.push({
           kind: ch === "*" ? "strong" : "strike",
-          spans: parseInline(src.slice(index + 2, close), depth + 1),
+          spans: parseInline(src.slice(index + 2, close), depth + 1, allowMarkers),
         });
         index = close + 2;
         continue;
@@ -609,7 +737,7 @@ function parseInline(src: string, depth = 0): MdInline[] {
       const close = findEmphasisClose(src, index, ch);
       if (close > index + 1) {
         flush();
-        out.push({ kind: "emphasis", spans: parseInline(src.slice(index + 1, close), depth + 1) });
+        out.push({ kind: "emphasis", spans: parseInline(src.slice(index + 1, close), depth + 1, allowMarkers) });
         index = close + 1;
         continue;
       }
@@ -627,7 +755,7 @@ function parseInline(src: string, depth = 0): MdInline[] {
           out.push({
             kind: "link",
             href,
-            spans: label === "" ? [{ kind: "text", text: href }] : parseInline(label, depth + 1),
+            spans: label === "" ? [{ kind: "text", text: href }] : parseInline(label, depth + 1, false),
           });
           index = hrefEnd + 1;
           continue;
@@ -639,8 +767,17 @@ function parseInline(src: string, depth = 0): MdInline[] {
       URL_RE.lastIndex = index;
       const match = URL_RE.exec(src);
       if (match !== null) {
+        // A citation can follow a URL with no intervening space. Never append
+        // its local path or other attributes to an external request.
+        let raw = match[0];
+        for (let at = raw.indexOf(":"); at >= 0; at = raw.indexOf(":", at + 1)) {
+          if (readCodexMarker(src, index + at)) {
+            raw = raw.slice(0, at);
+            break;
+          }
+        }
         // Sentence punctuation that trails a bare URL belongs to the prose.
-        const url = (match[0] ?? "").replace(/[.,;:!?'"]+$/, "");
+        const url = raw.replace(/[.,;:!?'"]+$/, "");
         if (url !== "") {
           flush();
           out.push({
@@ -721,6 +858,7 @@ export function inlineToText(spans: MdInline[]): string {
   let out = "";
   for (const span of spans) {
     if (span.kind === "text" || span.kind === "codeSpan") out += span.text;
+    else if (span.kind === "marker") out += markerText(span);
     else out += inlineToText(span.spans);
   }
   return out;

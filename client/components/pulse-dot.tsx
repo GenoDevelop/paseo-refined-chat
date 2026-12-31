@@ -1,3 +1,4 @@
+import { useReducedMotion } from "./reduced-motion";
 import React, { useEffect, useRef } from "react";
 import { Animated, Platform } from "react-native";
 
@@ -17,10 +18,11 @@ interface PulseDotProps {
  * position so the dot never shifts the layout around it.
  */
 export function PulseDot({ color, size = 6, active = true }: PulseDotProps) {
+  const reduced = useReducedMotion();
   const opacity = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
-    if (!active) {
+    if (!active || reduced) {
       opacity.setValue(1);
       return;
     }
@@ -44,7 +46,7 @@ export function PulseDot({ color, size = 6, active = true }: PulseDotProps) {
     return () => {
       loop.stop();
     };
-  }, [active, opacity]);
+  }, [reduced, active, opacity]);
 
   return (
     <Animated.View

@@ -5,16 +5,37 @@ The project is an independent MIT-licensed fork of Beautiful Chat.
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-31
+
+### Changed
+- Adapt phone panels, image and code viewers, prompt folding and link warnings to narrow screens, large text and touch. Keep file and colour links interactive in iOS prose.
+- Keep iPhone and iPad settings separate. Merge edits during connection and clear inherited permissions when switching hosts.
+- Keep repeated thoughts in other conversations visible when grouping tool cards.
+- Fit prompt bubbles to the text and images. Place the timestamp, copy button and token counts underneath so live usage does not resize the bubble.
+- Make tool groups and cards more compact. Align tool labels, emphasize running and failed calls, separate change counts from durations and fit short commands beside Copy.
+- Refine the File preview, Plan and Conversation outline panels with responsive controls, clearer file locations and feedback, and keyboard navigation. Restore reading positions when returning from linked files, comparisons and outline details.
+- Isolate file navigation by workspace. Keep search and filter choices during history loads and render long outlines in a virtualized list.
+
 ### Added
-- Render official Paseo UploadedImage attachments in enhanced prompt cards, including image-only prompts and Claude messages. Resolve image bytes through the daemon RPC for remote clients, retain filenames and viewer metadata, and show unavailable/oversized attachment placeholders. Older Codex prompts keep native-history recovery.
-- Raw/render toggle for HTML and HTM files in the side panel on desktop/web. Rendered HTML uses an opaque sandbox with inline scripts/styles and embedded resources; external subresources are blocked. Native clients retain source view.
-- PDF and Word document cards in the file side panel, with name, byte size and browser/desktop downloads. PDFs use the browser viewer inline or fullscreen; unsupported clients get an explicit fallback. Document transfers preserve project boundaries, reject network paths and cap files at 20 MB.
+- On phones, search loaded conversation entries from Outline, read adjacent messages and copy or quote a passage into the current draft.
+- Display Codex file and source citations as inline references or standalone cards. Show review locations, document context and informational directives. Send archives to the file manager.
+- Preview the appearance of a sample conversation, running and finished tool cards, and long content while editing settings. Expand the preview for more space or collapse it to focus on the controls.
+- Render official Paseo UploadedImage attachments in enhanced prompt cards, including image-only prompts and Claude messages. Resolve image bytes through the daemon RPC for remote clients, retain filenames and viewer metadata, and show unavailable/oversized attachment placeholders.
+- Raw/render toggle for HTML and HTM files in the side panel on desktop, web and native clients with HtmlFrame. Rendered HTML uses an opaque sandbox with inline scripts/styles and embedded resources; external subresources are blocked. Older native clients retain source view.
+- PDF and Word document cards in the file side panel, with name, byte size and browser/desktop downloads. PDFs use the browser viewer on web and page-by-page local rendering with fullscreen zoom on iOS and Android. Document transfers preserve project boundaries, reject network paths and cap files at 20 MB.
 - Route Codex sandbox artifact links to the existing file preview/file manager, including Windows drive paths and percent-encoded filenames. Preserve normal web links and existing file-access restrictions.
-- Recover image attachments for enhanced Codex prompts from local native session records, matching exact prompt text and timestamp within the owning agent session. Ambiguous matches are rejected. Reads are limited to the latest 64 MiB with bounded image caches.
 - Display prompt attachments as small expandable thumbnails below a separator and above token usage. The enlarged viewer shows decoded image byte size and dimensions from supported image headers.
-- HEX color swatches in rendered prose and inline code, with an enlarged preview, transparency checkerboard, RGB/HSL values and HEX copying. Native iOS selectable prose retains its existing renderer.
+- HEX color swatches in rendered prose and inline code, with an enlarged preview, transparency checkerboard, RGB/HSL values and HEX copying. iOS uses interactive spans for colour swatches.
 
 ### Fixed
+- Decode Codex `sandbox:` URLs before loading Markdown images. Show a clear message for unsupported paths and fit wide screenshots within narrow replies.
+- Keep search results, quoted selections and the latest reply footer in the correct conversation when two chats are open. Restore temporary search folds and preserve manual card choices across scrolling.
+- Count each tool result once for folding. Distinguish cancellation from success, show the reported error for an unsuccessful edit, and keep the path available when a file card has no preview.
+- Reuse finished Markdown blocks during streaming and highlight only the visible preview of folded code. Limit highlight cache size and ignore stale results.
+- Keep card actions and status labels readable at narrow widths. Respect reduced motion, show the lower collapse button only on long cards and report clipboard failures.
+- Refresh the conversation outline and plan list after updates arrive during an earlier history request.
+- Prevent question-card mount/unmount updates from re-registering timeline transformers. Reproject user messages only when an answer duplicate actually becomes hidden, and keep ordinary tool cards unsubscribed from question updates.
+- Remove Codex session-file image recovery, including large log reads and JSON parsing on chat load. Use only official Paseo attachments. Share all attachment-history pages across simultaneous prompts, retain only prompt metadata in the cache, and stop image retries for verified text-only messages.
 - Render image-only prompts through daemon attachment recovery and keep thumbnails free of filenames and diagnostic source labels; filenames remain available in the image viewer.
 - Recover official Paseo attachment metadata by exact message ID through daemon history when the client transformer omits images; this also works independently of the provider.
 - Keep tool names on one line and constrain long command/path titles to the remaining header width, preventing vertically wrapped tool labels in narrow cards.

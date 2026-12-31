@@ -239,8 +239,7 @@ export const DEFAULT_PREFERENCES: Readonly<EnhancerPreferences> = {
 const listeners = new Set<() => void>();
 
 function storage(): Storage | undefined {
-  const candidate = globalThis as typeof globalThis & { localStorage?: Storage };
-  return candidate.localStorage;
+  try { return globalThis.localStorage; } catch { return undefined; }
 }
 
 function sanitizeColourChoice<T extends string>(
@@ -415,8 +414,7 @@ export function updateEnhancerPreferences(update: Partial<EnhancerPreferences>):
   } catch {
     // Browser storage can be disabled. Keep the change alive for this session.
   }
-  changedHere = true;
-  scheduleRemoteSave();
+  queueRemoteChanges(update);
   publish();
 }
 
@@ -427,100 +425,122 @@ export function resetEnhancerPreferences(): void {
   } catch {
     // Keep the default session value if storage is unavailable.
   }
-  changedHere = true;
-  scheduleRemoteSave();
+  queueRemoteChanges(DEFAULT_PREFERENCES);
   publish();
 }
 
-// A client with no browser storage (Android) keeps its preferences on the
-// daemon, in a profile of its own. Without a daemon they live in memory only.
+// Web preferences stay in their browser, even when storage access is denied.
+// Native clients use the daemon's settings store, grouped by device class.
 type Rpc = PluginClientContext["rpc"];
-const SAVE_DELAY_MS = 600;
-let remote: { rpc: Rpc; key: string } | null = null;
-let remoteRevision = "";
-let remoteProfiles: Record<string, string> = {};
-let remoteTimer: ReturnType<typeof setTimeout> | undefined;
-/** Set once the reader changed something: what the daemon holds no longer wins. */
-let changedHere = false;
+interface Profile {
+  rpc: Rpc;
+  key: string;
+  revision: string;
+  profiles: Record<string, string>;
+  ready: boolean;
+  reading: boolean;
+  writing: boolean;
+  pending: Partial<EnhancerPreferences>;
+  timer?: ReturnType<typeof setTimeout>;
+}
+let remote: Profile | undefined;
+const LEGACY_IOS = "ios:unknown:unknown";
 
-/** Names this device: the platform and model, so a phone and a computer differ. */
 function deviceKey(): string {
   const constants = (Platform as unknown as { constants?: Record<string, unknown> }).constants ?? {};
   const part = (value: unknown) => (typeof value === "string" && value ? value : "unknown");
+  if (Platform.OS === "ios" && constants.interfaceIdiom)
+    return "ios:" + part(constants.interfaceIdiom);
   return [Platform.OS, part(constants.Brand), part(constants.Model)].join(":");
 }
 
-async function readRemote(rpc: Rpc): Promise<boolean> {
-  const result = await rpc(preferencesRpc.read, {});
-  if (result.status !== "ready") return false;
-  remoteRevision = result.revision;
+async function readProfile(profile: Profile) {
+  const result = await profile.rpc(preferencesRpc.read, {});
+  if (remote !== profile || result.status !== "ready") return false;
+  profile.revision = result.revision;
   const values = result.values as { profiles?: Record<string, string> } | null;
-  remoteProfiles = { ...(values?.profiles ?? {}) };
+  profile.profiles = { ...values?.profiles };
+  const legacy = Platform.OS === "ios" ? profile.profiles[LEGACY_IOS] : undefined;
+  const stored = profile.profiles[profile.key] ?? legacy;
+  preferences = { ...parsePreferences(stored), ...profile.pending };
+  profile.ready = true;
+  publish();
   return true;
 }
 
-async function saveRemote(): Promise<void> {
-  if (!remote) return;
-  const { rpc, key } = remote;
-  const profiles = { ...remoteProfiles };
-  if (JSON.stringify(preferences) === JSON.stringify(DEFAULT_PREFERENCES)) delete profiles[key];
-  else profiles[key] = JSON.stringify(preferences);
-  const result = await rpc(preferencesRpc.write, { revision: remoteRevision, values: { profiles } });
-  if (result.status === "saved") {
-    remoteRevision = result.revision;
-    remoteProfiles = profiles;
+async function saveProfile(profile: Profile) {
+  if (remote !== profile || profile.writing) return;
+  profile.writing = true;
+  const changes = profile.pending;
+  profile.pending = {};
+  try {
+    const { rpc, key, revision } = profile;
+    const profiles = { ...profile.profiles };
+    // A reset on an upgraded iPhone must not restore its legacy profile next time.
+    const inherits = Platform.OS === "ios" && key !== LEGACY_IOS && LEGACY_IOS in profiles;
+    if (!inherits && JSON.stringify(preferences) === JSON.stringify(DEFAULT_PREFERENCES))
+      delete profiles[key];
+    else profiles[key] = JSON.stringify(preferences);
+    const result = await rpc(preferencesRpc.write, { revision, values: { profiles } });
+    if (remote !== profile) return;
+    if (result.status === "saved") {
+      profile.revision = result.revision;
+      profile.profiles = profiles;
+    } else {
+      profile.pending = { ...changes, ...profile.pending };
+      if (result.status !== "conflict" || !(await readProfile(profile))) return;
+    }
+  } catch {
+    // Keep unsaved fields for the next edit, without a background retry loop.
+    profile.pending = { ...changes, ...profile.pending };
     return;
+  } finally {
+    profile.writing = false;
   }
-  // Another device saved first: take its profiles, keep this device's own.
-  if (result.status === "conflict" && (await readRemote(rpc))) await saveRemote();
+  if (remote === profile && Object.keys(profile.pending).length) queueRemoteChanges({});
 }
 
-function scheduleRemoteSave(): void {
-  if (!remote) return;
-  clearTimeout(remoteTimer);
-  remoteTimer = setTimeout(() => {
-    saveRemote().catch(() => {
-      // The daemon may be gone; the change stays in memory for this session.
-    });
-  }, SAVE_DELAY_MS);
+async function startProfile(profile: Profile) {
+  if (profile.reading) return;
+  profile.reading=true;
+  try {
+    if (await readProfile(profile) && remote===profile && Object.keys(profile.pending).length) queueRemoteChanges({});
+  } catch {
+    // Older daemons have no store. A later edit can retry after reconnect.
+  } finally { profile.reading=false; }
 }
 
-/**
- * Loads this device's profile from the daemon and keeps saving to it. Does
- * nothing where the browser keeps the preferences itself. Returns what undoes it.
- */
+function queueRemoteChanges(update: Partial<EnhancerPreferences>) {
+  const profile = remote;
+  if (!profile) return;
+  Object.assign(profile.pending, update);
+  if (profile.writing) return;
+  if (!profile.ready) { void startProfile(profile); return; }
+  clearTimeout(profile.timer);
+  profile.timer = setTimeout(() => void saveProfile(profile), 600);
+}
+
 export function attachRemotePreferences(rpc: Rpc): () => void {
-  if (storage()) return () => {};
-  const key = deviceKey();
-  remote = { rpc, key };
-  readRemote(rpc)
-    .then((ready) => {
-      if (!ready || !remote) return;
-      const stored = remoteProfiles[key];
-      // A change made before the daemon answered is newer than what it holds.
-      if (stored && !changedHere) {
-        preferences = parsePreferences(stored);
-        publish();
-      } else if (changedHere) {
-        scheduleRemoteSave();
-      }
-    })
-    .catch(() => {
-      // Older daemons have no settings store; preferences stay in memory.
-    });
+  if (Platform.OS === "web" || storage()) return () => {};
+  const profile: Profile = {
+    rpc, key: deviceKey(), revision: "", profiles: {}, pending: {}, ready: false, reading:false, writing: false,
+  };
+  remote = profile;
+  // A slow or offline daemon must never inherit the previous host's permissions.
+  preferences = { ...DEFAULT_PREFERENCES };
+  publish();
+  void startProfile(profile);
   return () => {
-    clearTimeout(remoteTimer);
-    remote = null;
+    clearTimeout(profile.timer);
+    if (remote === profile) remote = undefined;
   };
 }
 
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
 export function useEnhancerPreferences(): EnhancerPreferences {
-  return useSyncExternalStore(
-    (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    getEnhancerPreferences,
-    getEnhancerPreferences,
-  );
+  return useSyncExternalStore(subscribe, getEnhancerPreferences, getEnhancerPreferences);
 }

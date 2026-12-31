@@ -3,15 +3,97 @@
 There is intentionally **no hosted CI**. Run these checks locally before merging
 a change and after updating the Paseo SDK.
 
-## Static check
+## Local checks
 
 ```powershell
 npm ci
 npm run typecheck
+npm test
 ```
 
 Run from the repository root, using the Node/npm version supported by Paseo.
 No GitHub Actions minutes are consumed.
+
+## Codex references
+
+- With Assistant markdown on, render the following as reply text, then as fenced source.
+  Check the archive card, clickable line range and inert browser summary in the reply.
+  The code sample must retain every marker.
+
+```text
+:codex-file-citation{path="dist/Results 2027.zip" purpose="output"}
+
+See :codex-file-citation{path="index.client.tsx" line_range_start=4 line_range_end=9} and 【F:README.md†L5】.
+
+::code-comment{title="Check the import" body="Verify the path." file="index.client.tsx" start=4 end=9 priority=1}
+::browser-complete{title="Checked the preview"}
+```
+
+- Use an existing local archive for the first line. With the panel selected, press the archive
+  and verify it is selected in the file manager. Check that the source file opens at line 4.
+  Switch to file manager mode and check both paths again. Verify that rendering alone performs
+  no file access and that a live reference without a URL has no action.
+
+## Phone checks
+
+Repeat on iOS, Android and a touch browser. Test a narrow portrait layout, a short
+landscape layout and large system text. Browser emulation cannot verify system file
+pickers, native text selection, the software keyboard or safe-area padding.
+
+- Switch hosts while offline. Remote images and outside-project reads should stay off
+  until the correct profile arrives. Edit another setting before reconnecting. Check the
+  saved settings on a second launch and verify that an iPad keeps its own choices.
+- Copy a folded prompt and expand it. Try a bare file name and a colour swatch inside
+  formatted iOS prose. Cancel a mismatched link and check the URL in the confirmation.
+  Approve a remote image and change its URL. The new image must wait for consent.
+- Use **Outline → Find in chat** to find a reply, an edited line, a command and a failure.
+  Load earlier entries, inspect the previous and next messages and return to the same search.
+  Use **Select text** to copy or append an indented snippet to an existing draft. Verify
+  that another conversation stays unchanged and that nothing is sent.
+- Open a multipage PDF. Check page navigation, fullscreen zoom, portrait and landscape,
+  a damaged file, an oversized file and a file outside the project. Verify that the
+  browser still downloads a PDF and a DOCX with identical bytes. Switch HTML between
+  source and rendered view and confirm that remote images stay blocked.
+- Open and close a diff, a plan comparison and the image viewer. Keep the header reachable
+  above the keyboard and under a cutout. Share a plan and cancel. Collapse a group, then load
+  the same thought text in a second conversation and verify it is visible there.
+
+## Conversation regressions
+
+- Open two chats side by side. Find a phrase inside the folded part of a code block with
+  Ctrl/Cmd+F. Check the match count, change the query and close with Escape. Only the active
+  chat should move. A manually opened block should remain open.
+- Select indented code, then use **Add to chat**. Check the target composer, indentation and
+  the other draft. Deny clipboard access and check that Copy reports a failure.
+- Scroll a manually opened card out of view and back with grouping off, then with it on.
+  Use the bottom **Collapse** button on a long card and verify its header is visible.
+  Check that short cards have only the header control.
+- Compare a successful edit, a canceled edit and a failed edit with and without a patch.
+  Check that only a successful edit shows change counts. Open the file from an empty card.
+- Try both themes at narrow widths with tool text at 100%, 150% and 300%. Check MCP,
+  approvals, terminal output, settings and the inline and split diff controls. Switch on
+  reduced motion and verify that indicators and disclosure arrows settle without animation.
+- In a long streaming reply check lists, incomplete fences and the final text. Copy a
+  folded code block and compare its full text. Open an image-only prompt and check the
+  loading and unavailable states without an empty Copy action.
+- Send a short prompt and watch the token counts arrive. The bubble should keep its size
+  and position. Verify that the footer wraps at narrow widths and at 300% text size.
+  Copy a folded prompt and compare the entire original, including whitespace. Open and
+  close both pasted images and uploaded files, then check the prompt in the settings preview.
+
+## Settings preview
+
+- On a wide desktop, scroll the settings and verify the preview stays alongside the controls.
+  Resize to a narrow panel. Check that the preview moves above the settings and can be collapsed.
+- Enter `150` in **Assistant replies**. Confirm that the preview grows immediately while the
+  conversation keeps its saved size until Enter or blur. Verify the same behaviour for valid
+  custom colours, font names and line limits. Invalid numbers must leave the saved value intact.
+- In **Tools**, select **Running**, enlarge the preview, open a fullscreen diff and press Escape.
+  The expanded preview should remain open in Running mode. Close it and check the inline preview.
+- Set card grouping to **When finished** and collapse reads on completion. Change the minimum
+  from 10 to 50. The 42-line sample should open and the containing group should remain visible.
+- Check the three **Long content** samples, then reset defaults. No sample operation should open
+  a real file, run a command, change a live card or insert text into a conversation.
 
 ## Typography
 
@@ -47,11 +129,11 @@ No GitHub Actions minutes are consumed.
 - A failed edit or write shows no `+X -Y` count, and a failed edit labels its
   diff "Not applied".
 - Verify the **Collapse** action at the bottom of an expanded long card.
-- Turn on **Bar over runs of cards**. Two or more tool and reasoning cards in a
-  row get a bar over the first one: what they did, and "N steps · Collapse". Press
-  it: the other cards disappear with no gap and only the bar stays, and it reads
-  "Expand". Press that: they come back in their places, each open or folded as it
-  was. A card that arrives while the run is closed shows under the bar. A reply or
+- Turn on **Bar over runs of cards**. Two or more consecutive cards get a bar
+  with the step count, a breakdown by kind and a disclosure arrow. Wide bars also
+  show **Expand** or **Collapse**. Press the bar to hide the cards without gaps.
+  Press it again and verify each card returns to its previous state.
+  A card that arrives while the run is closed shows under the bar. A reply or
   a prompt between cards starts a new run, and a single card has no bar. Check an
   old conversation, scroll up through a long history, and fold and unfold a run
   several times: the counts and the description must match the cards and not
@@ -64,7 +146,27 @@ No GitHub Actions minutes are consumed.
   is not shown.
 - Switch the rules off again and verify the original display returns.
 
+### Tool card layout
+
+- Compare the same cards before and after the change at narrow and wide chat
+  widths, with light and dark themes and independent code and tool text sizes.
+  Check individual heights, including running groups, failures, plans, long
+  commands and five-digit diff counts. Cards should stay the same height or shrink.
+- Verify a short command shares a line with **Copy** when space permits. A long
+  command must wrap without overlapping the button. Copy the full command.
+- Use Enter and Space on a group and on an individual card. Check the disclosure
+  arrows and accessible expanded states, and that **Open panel** on a plan leaves
+  the card open or folded as it was. Repeat in the **Tools** preview where applicable.
+
 ## File preview
+
+- Open separate files in two workspaces. Follow a link near the end of one Markdown file.
+  Press Back and verify the previous reading position, then verify the other workspace.
+  Press Enter on a local link to a heading and a line. Neither should add an extra Back step.
+- Replace a slowly loading file with HTML. Check that the source appears first, even after
+  previewing a different HTML page. Verify a missing file and a failed file-manager request.
+- Try narrow and short panels in both themes, including enlarged text. Keep the controls
+  reachable and verify that PDF and HTML frames shrink within the remaining height.
 
 Use a project that holds a Markdown file with a heading, a link to another file and a link to a heading.
 
@@ -90,6 +192,12 @@ Use a project that holds a Markdown file with a heading, a link to another file 
   and a `\\host\share` path stay plain text.
 
 ## Conversation outline
+
+- Type a query and change a filter before the first history page arrives. On desktop check
+  Space and Enter on filters. Open a row below the fold and return to it. Switch to another
+  conversation and verify it has its own entries, filters and selection.
+- Scroll a long plan, compare with an earlier version, then close the comparison. Verify
+  the plan stays at its original position. Open another plan and verify it starts at the top.
 
 - Click Outline beside the message composer, or use `/outline`, in an agent
   conversation. Both open the same agent's panel. Prompts, questions, plans and decisions,

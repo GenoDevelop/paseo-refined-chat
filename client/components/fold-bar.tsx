@@ -24,6 +24,8 @@ export function FoldBar({ hidden, open, tokens, closedLabel, onPress }: FoldBarP
     <Pressable
       onPress={onPress}
       accessibilityRole="button"
+      hitSlop={4}
+      aria-expanded={open} accessibilityState={{ expanded: open }}
       accessibilityLabel={label}
       style={{
         flexDirection: "row",

@@ -30,6 +30,8 @@ export const HIGHLIGHT_EXTENSIONS: Record<string, string> = {
   html: "html",
   htm: "html",
   css: "css",
+  scss: "css",
+  sass: "css",
   sql: "sql",
   toml: "toml",
   dockerfile: "docker",

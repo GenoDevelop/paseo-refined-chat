@@ -1,13 +1,17 @@
 {
   "name": "refined-chat",
-  "version": "0.6.1",
+  "version": "0.7.0",
   "private": true,
   "description": "Refined Chat: a customizable chat experience for Paseo coding agents",
   "license": "MIT",
   "scripts": {
+    "prepare": "node scripts/build-pdf-worker.cjs",
+    "pretest": "node scripts/build-pdf-worker.cjs",
+    "test": "node --test tests/*.test.cjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@hyzyla/pdfium": "3.0.1",
     "@shikijs/core": "^4.0.2",
     "@shikijs/engine-javascript": "^4.0.2",
     "@shikijs/langs": "^4.0.2",

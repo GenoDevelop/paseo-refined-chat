@@ -17,6 +17,8 @@ function comparison(rows, source, options = {}) {
     new Function("exports", "require", "module", js)(module.exports, name => {
       if (name === "react") return { useMemo: fn => fn(), useState: () => [selected, value => { selected = value; }] };
       if (name === "react-native") return { View: "View", Text: "Text", Pressable: "Button" };
+      if (name === "./components/panel-ui") return { PanelButton: "Button", panelText: () => ({}) };
+      if (name === "@getpaseo/plugin/client/react-native") return { Icon: "Icon" };
       if (name === "./components/syntax-highlight") return { SyntaxHighlightBlock: "Diff" };
       if (name === "./conversation-history") return { useConversationHistory: agentId => {
         assert.equal(agentId, "agent-a");
@@ -39,7 +41,7 @@ function nodes(value) {
 }
 function text(value) {
   if (Array.isArray(value)) return value.map(text).join("");
-  return value && typeof value === "object" ? text(value.props?.children) : typeof value === "string" ? value : "";
+  return value && typeof value === "object" ? text(value.props?.children ?? value.props?.label) : typeof value === "string" ? value : "";
 }
 
 test("The open plan is the new version and the chosen plan is the baseline", () => {
@@ -53,8 +55,8 @@ test("The open plan is the new version and the chosen plan is the baseline", () 
   const diff = nodes(result).find(node => node.type === "Diff");
   assert.match(diff.props.code, /\+Old step/);
   assert.match(diff.props.code, /-New step/);
-  assert.match(text(result), /Current plan \(new\): Open plan/);
-  assert.match(text(result), /Baseline \(old\): New plan/);
+  assert.match(text(result), /Current plan \(new\)Open plan/);
+  assert.match(text(result), /Baseline \(old\)New plan/);
 });
 
 test("Identical plans show no differences and the comparison can be changed", () => {

@@ -1,3 +1,4 @@
+import { useReducedMotion } from "./reduced-motion";
 import React, { useEffect, useRef, type ReactNode } from "react";
 import { Animated, Platform } from "react-native";
 
@@ -19,11 +20,12 @@ interface BreatheProps {
  * the animation. `transform` is used rather than width or height so the child's
  * box never changes and nothing around it reflows.
  */
-export function Breathe({ children, active = true, depth = 1.18, durationMs = 900 }: BreatheProps) {
+export function Breathe({ children, active = true, depth = 1.07, durationMs = 1600 }: BreatheProps) {
+  const reduced = useReducedMotion();
   const scale = useRef(new Animated.Value(1)).current;
 
   useEffect(() => {
-    if (!active) {
+    if (!active || reduced) {
       scale.setValue(1);
       return;
     }
@@ -45,7 +47,7 @@ export function Breathe({ children, active = true, depth = 1.18, durationMs = 90
     return () => {
       loop.stop();
     };
-  }, [active, depth, durationMs, scale]);
+  }, [reduced, active, depth, durationMs, scale]);
 
   return <Animated.View style={{ transform: [{ scale }] }}>{children}</Animated.View>;
 }

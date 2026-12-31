@@ -83,7 +83,8 @@ export type ToolCallKind =
   | "hub"
   | "paseo"
   | "ast_grep"
-  | "lsp";
+  | "lsp"
+  | "other";
 
 /**
  * The hub tool answers with a text block plus a typed `details` record, and the
@@ -303,7 +304,7 @@ export interface PaseoCreateAgentData {
   modeId?: string;
   initialPrompt: string;
   agentId?: string;
-  status: "created" | "running" | "failed";
+  status: "created" | "running" | "failed" | "canceled";
 }
 
 export interface PaseoGetActivityData {
@@ -413,7 +414,8 @@ export interface ToolCalloutData {
   id: string;
   tool: ToolCallKind;
   title: string;
-  status: "running" | "completed" | "failed";
+  status: "running" | "completed" | "failed" | "canceled";
+  error?: string;
   durationMs?: number;
   exitCode?: number;
   filePath?: string;

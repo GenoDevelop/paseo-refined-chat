@@ -42,3 +42,6 @@ export const FlatList = RnFlatList;
 export const TextInput = RnTextInput;
 
 export async function copyText(): Promise<void> {}
+
+// The web showcase never mounts the iOS selectable prose renderer.
+export const Markdown = Text;

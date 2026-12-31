@@ -12,6 +12,8 @@ export const onPlanHistoryChange = (listener: () => void) => {
 };
 function changed() { revision++; listeners.forEach(listener => listener()); }
 const snapshot = () => revision;
+const ignore = () => () => {};
+const inactive = () => 0;
 export function rememberPlan(agentId: string, callId: string, plan: PlanData): void {
   const key = `${agentId}:${callId}`;
   const previous = plans.get(key);
@@ -28,15 +30,17 @@ export function isHiddenPlanMessage(messageId: string | undefined, text: string)
 }
 export function useHiddenPlanMessage(agentId: string, messageId: string | undefined, text: string, hasImages: boolean): boolean {
   const paseo = usePaseo();
-  useSyncExternalStore(onPlanHistoryChange, snapshot, snapshot);
-  const matched = !hasImages && Boolean(messageId) && matches(agentId, text);
+  const candidate = !hasImages && !!messageId && text.trimStart().startsWith(PLAN_PROMPT_PREFIX);
+  const read = candidate ? snapshot : inactive;
+  useSyncExternalStore(candidate ? onPlanHistoryChange : ignore, read, read);
+  const matched = candidate && matches(agentId, text);
   useEffect(() => {
     if (!messageId || !matched || messages.get(messageId)?.text === text) return;
     messages.set(messageId, { agentId, text });
     changed();
   }, [agentId, messageId, text, matched]);
   useEffect(() => {
-    if (hasImages || !messageId || matched || !text.startsWith(PLAN_PROMPT_PREFIX)) return;
+    if (!candidate || matched) return;
     let active = true;
     // A collapsed group may never mount its plan card. Verify against this
     // agent's raw history before hiding the host-generated implementation prompt.
@@ -49,6 +53,6 @@ export function useHiddenPlanMessage(agentId: string, messageId: string | undefi
       }
     }).catch(() => { /* Leave the message visible without a verified history match. */ });
     return () => { active = false; };
-  }, [paseo, agentId, messageId, text, hasImages, matched]);
+  }, [paseo, agentId, candidate, text, matched]);
   return matched;
 }

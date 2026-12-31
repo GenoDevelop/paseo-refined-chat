@@ -1,27 +1,21 @@
-import { PromptAttachment } from "./prompt-attachment";
+import { PromptAttachment, PromptThumbnail } from "./prompt-attachment";
 import type { PromptImageFile } from "../prompt-images";
-import { ImageViewer } from "./image-viewer";
 import { IOSSelectableProse } from "./ios-selectable-prose";
-import React, { useMemo, useCallback, useState } from "react";
-import { View, Text, Pressable, StyleSheet, Image, Platform } from "react-native";
-import { copyText } from "@getpaseo/plugin/client/react-native";
+import React, { useMemo } from "react";
+import { View, Text, Pressable, StyleSheet, Platform, useWindowDimensions } from "react-native";
+import { useCopy } from "./use-copy";
 import { Glyph } from "./glyph";
 import { Pop } from "./motion";
 import { formatMessageTime } from "./message-time";
-import { radius } from "./theme-tokens";
+import { captionTint, mix, radius } from "./theme-tokens";
 import type { ExtendedThemeTokens } from "./theme-tokens";
 import { selectableSurface } from "./selection";
 import { selectionSurface } from "./selection-actions";
 import { planFold, useFold } from "../fold";
 import { FoldBar } from "./fold-bar";
+import { promptFigures, type TurnUsage } from "./prompt-usage";
 
-export interface TurnUsage {
-  inputTokens?: number;
-  cachedInputTokens?: number;
-  outputTokens?: number;
-  contextWindowUsedTokens?: number;
-  contextWindowMaxTokens?: number;
-}
+export type { TurnUsage } from "./prompt-usage";
 
 /** Typical characters per row of a prompt, used only to decide whether to fold. */
 const CHARS_PER_ROW = 70;
@@ -32,7 +26,7 @@ interface UserMessageProps {
   /** Pasted or attached images, as anything `<Image>` accepts. */
   images?: string[];
   imageFiles?: PromptImageFile[];
-  imageDetails?: Array<{ width: number | null; height: number | null; bytes: number }>;
+  attachmentPending?: boolean;
   tokens: ExtendedThemeTokens;
   /** Absent until the turn reports usage, and absent entirely for turns this
    * client did not observe live — usage is not persisted on timeline items. */
@@ -43,218 +37,171 @@ interface UserMessageProps {
   maxLines?: number;
 }
 
-/**
- * Token counts run to six digits. One decimal is kept through the whole
- * thousands range: rounding 94,336 to `94k` hides the movement between turns,
- * which is the only reason to watch the number.
- */
-function formatTokens(value: number): string {
-  if (value < 1000) return String(value);
-  // Rounding is done on integers: 97850 / 1000 is held as 97.8499…, so
-  // `toFixed(1)` would report 97.8 for a value that is 97.9k.
-  if (value < 1_000_000) return `${(Math.round(value / 100) / 10).toFixed(1)}k`;
-  return `${(Math.round(value / 100_000) / 10).toFixed(1)}M`;
-}
-
-/** One labelled figure. A missing count is omitted, never shown as zero. */
-function UsageFigure({
-  label,
-  value,
-  styles,
-}: {
-  label: string;
-  value?: number;
-  styles: { usageKey: object; usageValue: object };
-}) {
-  if (typeof value !== "number") return null;
-  return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-      <Text selectable style={styles.usageKey}>
-        {label}
-      </Text>
-      <Text selectable style={styles.usageValue}>
-        {formatTokens(value)}
-      </Text>
-    </View>
-  );
-}
-
-/**
- * The user's turn. It sits to the right on light paper with dark text and no
- * accent: colour on this surface marks agent activity, so keeping it off the
- * prompt is what separates what the user wrote from what the agent did.
- * The body text stays left-aligned inside the block, because right-ragged
- * prose is harder to read once it wraps.
- */
+/** Keep the right-aligned bubble fitted to its content as usage arrives below. */
 export function UserMessage({
   text,
   timestamp,
   images,
-  imageDetails,
   imageFiles,
+  attachmentPending,
   tokens,
   usage,
   pending = false,
   maxLines = 0,
 }: UserMessageProps) {
-  const [copied, setCopied] = useState(false);
-  const [preview, setPreview] = useState<string | null>(null);
-  const previewInfo = preview ? imageDetails?.[images?.indexOf(preview) ?? -1] : undefined;
-  const previewDetails = previewInfo ? [previewInfo.width && previewInfo.height ? `${previewInfo.width} x ${previewInfo.height} px` : null, previewInfo.bytes < 1024 ? `${previewInfo.bytes} B` : previewInfo.bytes < 1048576 ? `${(previewInfo.bytes / 1024).toFixed(1)} KB` : `${(previewInfo.bytes / 1048576).toFixed(2)} MB`].filter(Boolean).join(" | ") : undefined;
-  const handleCopy = useCallback(() => {
-    // The host owns clipboard access. Reaching for navigator directly would
-    // only work on web and would bypass its permission handling.
-    copyText(text)
-      .then(() => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1600);
-      })
-      .catch(() => {});
-  }, [text]);
+  const { copy, copied, failed } = useCopy(text);
+  const hasText = text.trim().length > 0;
 
   // A prompt with a pasted file would push the thread far apart, so a long one
   // keeps its first lines behind a control. Copy still takes the whole prompt.
   // A long paragraph has no line breaks, so each line counts as many rows as
   // it would wrap to; the clamp itself then counts the real wrapped rows.
+  const window = useWindowDimensions();
+  const columns = Math.max(
+    8,
+    Math.min(
+      CHARS_PER_ROW,
+      Math.floor((window.width * 0.82 - 48) / (tokens.fs(14) * 0.52 * (window.fontScale || 1))),
+    ),
+  );
   const estimatedRows = useMemo(
     () =>
       text
         .replace(/\s+$/, "")
         .split("\n")
-        .reduce((rows, line) => rows + Math.max(1, Math.ceil(line.length / CHARS_PER_ROW)), 0),
-    [text],
+        .reduce((rows, line) => rows + Math.max(1, Math.ceil(line.length / columns)), 0),
+    [text, columns],
   );
   const plan = useMemo(() => planFold(estimatedRows, maxLines, "head"), [estimatedRows, maxLines]);
-  const { folded, open, setOpen } = useFold(text, plan);
+  const { folded, open, setOpen, foldRef } = useFold(text, plan);
 
-  const styles = useMemo(
-    () =>
-      StyleSheet.create({
-        container: {
-          alignSelf: "flex-end",
-          maxWidth: "82%",
-          flexDirection: "row",
-          gap: 10,
-          paddingVertical: 8,
-          paddingLeft: 12,
-          paddingRight: 10,
-          borderRadius: radius.card,
-          // The square tail marks the turn's owner, matching the native stream.
-          borderTopRightRadius: radius.chip,
-          backgroundColor: tokens.userSurface,
-          borderWidth: 1,
-          borderColor: tokens.userBorder,
-          ...tokens.boxShadow,
-          ...selectableSurface,
-        },
-        body: { flex: 1, gap: 3 },
-        metaRow: {
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "flex-end",
-          gap: 8,
-        },
-        label: {
-          fontFamily: tokens.fontUi,
-          fontSize: tokens.fs(10),
-          fontWeight: "600",
-          letterSpacing: 0.4,
-          textTransform: "uppercase",
-          color: tokens.userTextMuted,
-        },
-        copyButton: {
-          paddingHorizontal: 4,
-          paddingVertical: 2,
-        },
-        clock: {
-          fontFamily: tokens.fontUi,
-          fontSize: tokens.fs(10),
-          color: tokens.userTextMuted,
-        },
-        text: {
-          fontFamily: tokens.fontUi,
-          fontSize: tokens.fs(13.5),
-          lineHeight: tokens.fs(20),
-          color: tokens.userText,
-        },
-        imageRow: {
-          marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: tokens.userBorder,
-          flexDirection: "row", flexWrap: "wrap", gap: 8,
-        },
-        image: {
-          width: 96,
-          height: 72,
-          borderRadius: radius.block,
-          backgroundColor: tokens.userBorder,
-        },
-        usageRow: {
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "flex-end",
-          flexWrap: "wrap",
-          gap: 10,
-          marginTop: 7,
-          paddingTop: 6,
-          borderTopWidth: 1,
-          borderTopColor: tokens.userBorder,
-        },
-        usageKey: {
-          fontFamily: tokens.fontUi,
-          fontSize: tokens.fs(10),
-          color: tokens.userTextMuted,
-        },
-        usageValue: {
-          fontFamily: tokens.fontUi,
-          fontSize: tokens.fs(11),
-          fontWeight: "600",
-          color: tokens.userText,
-        },
-      }),
-    [tokens],
-  );
+  const styles = useMemo(() => {
+    const caption = {
+      fontFamily: tokens.fontUi,
+      fontSize: tokens.fs(11),
+      color: tokens.userTextMuted,
+      flexShrink: 1,
+      minWidth: 0,
+    };
+    return StyleSheet.create({
+      container: {
+        alignSelf: "flex-end",
+        maxWidth: "82%",
+        minWidth: 0,
+        alignItems: "flex-end",
+        gap: 3,
+        ...selectableSurface,
+      },
+      bubble: {
+        maxWidth: "100%",
+        minWidth: 0,
+        gap: 6,
+        paddingVertical: 8,
+        paddingHorizontal: 11,
+        borderRadius: radius.card,
+        borderBottomRightRadius: radius.chip,
+        borderWidth: 1,
+        backgroundColor: tokens.userSurface,
+        borderColor: tokens.userBorder,
+      },
+      footer: {
+        flexDirection: "row-reverse",
+        flexWrap: "wrap",
+        alignItems: "center",
+        maxWidth: "100%",
+        columnGap: 10,
+        rowGap: 2,
+      },
+      metaRow: {
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "flex-end",
+        flexWrap: "wrap",
+        maxWidth: "100%",
+        columnGap: 6,
+        rowGap: 2,
+      },
+      label: {
+        ...caption,
+        color: captionTint(tokens, tokens.foregroundMuted),
+        fontWeight: "600",
+      },
+      copyButton: {
+        alignItems: "center",
+        justifyContent: "center",
+        width: 24,
+        height: 21,
+        borderRadius: radius.chip,
+      },
+      clock: { ...caption, textAlign: "right", fontVariant: ["tabular-nums"] },
+      text: {
+        fontFamily: tokens.fontUi,
+        fontSize: tokens.fs(14),
+        lineHeight: tokens.fs(20),
+        color: tokens.userText,
+        ...(Platform.OS === "web" ? { overflowWrap: "anywhere" } : {}),
+      },
+      imageRow: {
+        flexDirection: "row",
+        alignItems: "flex-start",
+        flexWrap: "wrap",
+        gap: 7,
+      },
+      usageRow: {
+        paddingHorizontal: 7,
+        paddingVertical: 3,
+        borderRadius: radius.chip,
+        backgroundColor: tokens.surface1,
+        flexDirection: "row",
+        alignItems: "center",
+        justifyContent: "flex-end",
+        flexWrap: "wrap",
+        maxWidth: "100%",
+        columnGap: 10,
+        rowGap: 3,
+      },
+      usageKey: { ...caption, maxWidth: "100%", textAlign: "right" },
+      usageValue: {
+        fontVariant: ["tabular-nums"],
+        fontWeight: "500",
+        color: mix(tokens.userTextMuted, tokens.userText, 0.47),
+      },
+    });
+  }, [tokens]);
+
+  const hasImages = Boolean(images?.length || imageFiles?.length);
+  const figures = promptFigures(usage);
+  const counting = Boolean(usage && pending);
 
   return (
-    <View {...selectionSurface} style={styles.container}>
-      {preview && <ImageViewer visible uri={preview} label="Attached image" details={previewDetails} width={previewInfo?.width} height={previewInfo?.height} onClose={() => setPreview(null)} />}
-      <View style={styles.body}>
-        <View style={styles.metaRow}>
-          <Text selectable style={styles.label}>
-            You
+    <View ref={foldRef} {...selectionSurface} style={styles.container}>
+      <View style={styles.bubble}>
+        {!hasText && !hasImages && (
+          <Text accessibilityLiveRegion="polite" style={styles.text}>
+            {attachmentPending ? "Loading attachment…" : "Attachment unavailable"}
           </Text>
-          {timestamp ? (
-            <Text selectable style={styles.clock}>
-              {formatMessageTime(timestamp)}
+        )}
+        {hasText ? (
+          Platform.OS !== "ios" || (plan && folded) ? (
+            <Text
+              selectable={Platform.OS !== "android" || !plan || !folded}
+              style={styles.text}
+              numberOfLines={plan && folded ? maxLines : undefined}
+            >
+              {text}
             </Text>
-          ) : null}
-          <Pressable
-            onPress={handleCopy}
-            accessibilityRole="button"
-            accessibilityLabel="Copy prompt"
-            style={styles.copyButton}
-          >
-            <Pop trigger={copied}>
-              <Glyph
-                name={copied ? "Check" : "Copy"}
-                size={11}
-                color={copied ? tokens.userText : tokens.userTextMuted}
-              />
-            </Pop>
-          </Pressable>
-        </View>
-        {text.trim() ? (Platform.OS !== "ios" || (plan && folded) ? (
-          <Text
-          selectable
-          style={styles.text}
-          numberOfLines={plan && folded ? maxLines : undefined}
-        >
-          {text}
-        </Text>
-        ) : (
-          <IOSSelectableProse markdown={text.replace(/([\\`*_{}\[\]()#+.!>|~-])/g, "\\$1")} textStyle={styles.text}>
-            <Text selectable style={styles.text}>{text}</Text>
-          </IOSSelectableProse>
-        )) : null}
-        {plan ? (
+          ) : (
+            <IOSSelectableProse
+              markdown={text.replace(/([\\`*_{}\[\]()#+.!>|~-])/g, "\\$1")}
+              textStyle={styles.text}
+            >
+              <Text selectable style={styles.text}>
+                {text}
+              </Text>
+            </IOSSelectableProse>
+          )
+        ) : null}
+        {hasText && plan ? (
           <FoldBar
             hidden={plan.hidden}
             open={open}
@@ -263,32 +210,95 @@ export function UserMessage({
             onPress={() => setOpen(!open)}
           />
         ) : null}
-        {images?.length || imageFiles?.length ? (
+
+        {hasImages && (
           <View style={styles.imageRow}>
             {images?.map((uri, index) => (
-              <Pressable key={index} accessibilityRole="button" accessibilityLabel={`Enlarge attached image ${index + 1}`} onPress={() => setPreview(uri)}><Image
-                key={uri}
-                source={{ uri }}
-                style={styles.image}
-                resizeMode="contain"
-                accessibilityLabel="Attached image"
-              /></Pressable>
+              <PromptThumbnail
+                key={index}
+                uri={uri}
+                label="Attached image"
+                action={`Enlarge attached image ${index + 1}`}
+                tokens={tokens}
+              />
             ))}
-            {imageFiles?.map(file => <PromptAttachment key={file.id + file.path} file={file} tokens={tokens} />)}
+            {imageFiles?.map((file) => (
+              <PromptAttachment
+                key={JSON.stringify([file.id, file.path, file.mimeType, file.size])}
+                file={file}
+                tokens={tokens}
+              />
+            ))}
           </View>
-        ) : null}
-        {usage ? (
+        )}
+      </View>
+      <View style={styles.footer}>
+        <View style={styles.metaRow}>
+          <Text selectable style={styles.clock}>
+            <Text style={styles.label}>You</Text>
+            {timestamp ? `  ${formatMessageTime(timestamp)}` : ""}
+          </Text>
+          {failed && (
+            <Text
+              accessibilityRole="alert"
+              style={[styles.clock, { color: captionTint(tokens, tokens.danger) }]}
+            >
+              Copy failed
+            </Text>
+          )}
+          {hasText && (
+            <Pressable
+              onPress={copy}
+              hitSlop={8}
+              accessibilityRole="button"
+              accessibilityLabel={copied ? "Prompt copied" : "Copy prompt"}
+              accessibilityLiveRegion="polite"
+              style={({
+                pressed,
+                hovered,
+                focused,
+              }: {
+                pressed: boolean;
+                hovered?: boolean;
+                focused?: boolean;
+              }) => [
+                styles.copyButton,
+                (hovered || focused) && { backgroundColor: tokens.surface2 },
+                pressed && { backgroundColor: tokens.accentBg },
+                copied && { backgroundColor: tokens.successBg },
+                failed && { backgroundColor: tokens.dangerBg },
+              ]}
+            >
+              <Pop trigger={copied}>
+                <Glyph
+                  name={copied ? "Check" : "Copy"}
+                  size={13}
+                  color={
+                    copied
+                      ? captionTint(tokens, tokens.success)
+                      : failed
+                        ? tokens.danger
+                        : tokens.userTextMuted
+                  }
+                />
+              </Pop>
+            </Pressable>
+          )}
+        </View>
+        {(figures.length > 0 || counting) && (
           <View style={styles.usageRow}>
-            <UsageFigure label="in" value={usage.inputTokens} styles={styles} />
-            <UsageFigure label="cached" value={usage.cachedInputTokens} styles={styles} />
-            <UsageFigure label="out" value={usage.outputTokens} styles={styles} />
-            {pending ? (
+            {figures.map(({ label, value }) => (
+              <Text key={label} selectable style={styles.usageKey}>
+                {label} <Text style={styles.usageValue}>{value}</Text>
+              </Text>
+            ))}
+            {counting ? (
               <Text selectable style={styles.usageKey}>
                 counting…
               </Text>
             ) : null}
           </View>
-        ) : null}
+        )}
       </View>
     </View>
   );

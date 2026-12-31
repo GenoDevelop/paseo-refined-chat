@@ -14,24 +14,10 @@ function load(file) {
   return module.exports;
 }
 
-// Exercise the renderer's real identity expression, including its old broken
-// form, without mocking every hook and presentation component of the renderer.
-function rendererId() {
-  const source = ts.createSourceFile("renderer.tsx", fs.readFileSync(require.resolve("../client/live-renderers.tsx"), "utf8"), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
-  let expression;
-  function visit(node) {
-    if (ts.isObjectLiteralExpression(node) && node.properties.some(p => p.name?.getText(source) === "tool" && p.initializer?.getText(source) === "toolKind")) {
-      expression = node.properties.find(p => p.name?.getText(source) === "id").initializer.getText(source);
-    }
-    ts.forEachChild(node, visit);
-  }
-  visit(source);
-  assert.ok(expression);
-  return new Function("data", "runKey", "rawName", `return (${expression});`);
-}
+const { toolCardData } = load(require.resolve("../client/tool-card-data.ts"));
 
 test("Two mounted plans converge instead of repeatedly invalidating the conversation", () => {
-  const id = rendererId();
+  const id = (data, runKey, name) => toolCardData({ ...data, name, status: "completed", detail: { type: "plan", text: "# Plan" } }, runKey).id;
   const { rememberPlan, onPlanHistoryChange } = load(require.resolve("../client/plan-history.ts"));
   let changes = 0;
   onPlanHistoryChange(() => changes++);

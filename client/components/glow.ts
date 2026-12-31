@@ -42,14 +42,14 @@ const GLOW_RULE = `@property --bcga {
 [${ATTRIBUTE}="dark"] {
   background-image: radial-gradient(
     120px circle at var(--bcgx, 50%) var(--bcgy, 50%),
-    rgba(255, 255, 255, calc(var(--bcga) * 0.05)),
+    rgba(255, 255, 255, calc(var(--bcga) * 0.032)),
     transparent 70%
   );
 }
 [${ATTRIBUTE}="light"] {
   background-image: radial-gradient(
     120px circle at var(--bcgx, 50%) var(--bcgy, 50%),
-    rgba(74, 104, 156, calc(var(--bcga) * 0.075)),
+    rgba(74, 104, 156, calc(var(--bcga) * 0.05)),
     transparent 70%
   );
 }
@@ -99,12 +99,14 @@ export function installPointerGlow(): () => void {
   };
 
   const clear = (): void => {
+    pending = null;
     if (!active) return;
     active.removeAttribute(ACTIVE_ATTRIBUTE);
     active = null;
   };
 
   const onMove = (event: PointerEvent): void => {
+    if (event.pointerType === "touch" || document.documentElement.hasAttribute("data-bcglow-off")) return clear();
     const node = event.target instanceof Element ? event.target.closest(`[${ATTRIBUTE}]`) : null;
     if (!(node instanceof HTMLElement)) {
       clear();

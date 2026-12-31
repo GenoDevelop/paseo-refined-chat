@@ -9,6 +9,19 @@ const loaded = { exports: {} };
 new Function("exports", "require", "module", code)(loaded.exports, require, loaded);
 const { requestCardReveal, cancelCardReveal, subscribeCardReveal } = loaded.exports;
 
+test("Recently edited cards survive eviction and an unkeyed card never inherits state", () => {
+  const { savedCardState, saveCardState } = loaded.exports;
+  const manual = { expanded: true, touched: true };
+  for (let i = 0; i < 4096; i++) saveCardState(String(i), { expanded: false, touched: false });
+  saveCardState("0", manual);
+  saveCardState("new", manual);
+  assert.deepEqual(savedCardState("0"), manual);
+  assert.equal(savedCardState("1"), undefined);
+  assert.deepEqual(savedCardState("new"), manual);
+  saveCardState(undefined, manual);
+  assert.equal(savedCardState(undefined), undefined);
+});
+
 test("A jump immediately opens the mounted destination, without opening another agent's card", () => {
   let target = 0; let other = 0;
   const stop = subscribeCardReveal("agent-a:call", () => target++);

@@ -120,7 +120,17 @@ const subscribe = (listener: () => void) => {
   return () => { listeners.delete(listener); };
 };
 const snapshot = () => revision;
+const subscribeNothing = () => () => {};
+const emptySnapshot = () => 0;
+const noQuestions: AskQuestionData[] = [];
 export const onCodexAskChange = subscribe;
+// Card mounts update question state, but must not reproject the host timeline.
+// Reprojection can remount cards; listening to every change creates a feedback loop.
+const replyVisibilityListeners = new Set<() => void>();
+export const onCodexReplyVisibilityChange = (listener: () => void) => {
+  replyVisibilityListeners.add(listener);
+  return () => { replyVisibilityListeners.delete(listener); };
+};
 
 export function isHiddenCodexReply(messageId: string | undefined, text: string): boolean {
   if (!messageId) return false;
@@ -134,6 +144,7 @@ export function noteCodexAskReply(agentId: string, messageId: string | undefined
   if (!callId || hiddenReplies.get(messageId)?.text === message) return;
   hiddenReplies.set(messageId, { agentId, callId, text: message });
   changed();
+  replyVisibilityListeners.forEach(listener => listener());
 }
 function changed() {
   revision++;
@@ -163,7 +174,7 @@ export function useCodexAsk(agentId: string, callId: string | undefined, at: num
     }).catch(() => { /* Keep the timeline fallback if the snapshot is unavailable. */ });
     return () => { active = false; stop(); };
   }, [paseo, agentId, key]);
-  useSyncExternalStore(subscribe, snapshot, snapshot);
+  useSyncExternalStore(key ? subscribe : subscribeNothing, key ? snapshot : emptySnapshot, key ? snapshot : emptySnapshot);
   useEffect(() => {
     if (!key || !text) return;
     let call = calls.get(key);
@@ -183,7 +194,7 @@ export function useCodexAsk(agentId: string, callId: string | undefined, at: num
     };
   }, [key, at, text]);
   const call = key ? calls.get(key) : undefined;
-  if (!call) return { hidden: false, questions: [], transcript: text };
+  if (!call) return { hidden: false, questions: noQuestions, transcript: text };
   const times = [...call.text.keys()].sort((a, b) => a - b);
   const first = call.text.get(times[0]!)!;
   const last = call.text.get(times[times.length - 1]!)!;

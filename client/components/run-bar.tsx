@@ -1,11 +1,20 @@
 import React, { useEffect } from "react";
 import { Pressable, Text, View } from "react-native";
-import { Glyph } from "./glyph";
+import { Icon } from "@getpaseo/plugin/client/react-native";
+import { Disclosure, ToolStatus, toolCaption } from "./tool-ui";
 import { unselectable } from "./selection";
-import { applyCollapseRule, closeRun, freshView, openRun, useRunView } from "../card-runs";
+import {
+  applyCollapseRule,
+  compactKinds,
+  closeRun,
+  freshView,
+  openRun,
+  useRunView,
+  type RunView,
+} from "../card-runs";
 import type { CardRunCollapsePreference } from "../preferences";
 import type { CollapseKind } from "../tool-collapse";
-import type { ExtendedThemeTokens } from "./theme-tokens";
+import { captionTint, radius, withAlpha, type ExtendedThemeTokens } from "./theme-tokens";
 
 interface RunBarProps {
   agentId: string;
@@ -25,7 +34,7 @@ interface RunBarProps {
  * them; the transformers project the hidden ones to no row instead.
  */
 export function RunBar({ agentId, cardKey, enabled, rule, startCollapsed, tokens }: RunBarProps) {
-  const run = useRunView(agentId, cardKey);
+  const run = useRunView(agentId, cardKey, enabled);
   useEffect(() => {
     if (!enabled || !run?.leads) return;
     // Applying the rule changes the store, which re-renders every bar. Done in
@@ -38,72 +47,134 @@ export function RunBar({ agentId, cardKey, enabled, rule, startCollapsed, tokens
     }, 0);
     return () => clearTimeout(timer);
   }, [enabled, run, agentId, cardKey, rule, startCollapsed]);
-  if (!enabled || !run?.leads) return null;
+  if (!enabled || !run?.leads || (!run.closed && !run.hide.length)) return null;
 
-  const status =
-    run.failed > 0 ? `${run.failed} failed` : run.running ? "Working" : null;
-  const statusColor = run.failed > 0 ? tokens.danger : tokens.foregroundMuted;
+  return (
+    <RunBarButton
+      run={run}
+      tokens={tokens}
+      onPress={() => (run.closed ? openRun(cardKey) : closeRun(cardKey, run))}
+    />
+  );
+}
+
+/** The settings sample uses the same button without registering any timeline rows. */
+export function RunBarButton({
+  run,
+  tokens,
+  onPress,
+}: {
+  run: Pick<RunView, "summary" | "kinds" | "count" | "closed" | "running" | "failed">;
+  tokens: ExtendedThemeTokens;
+  onPress(): void;
+}) {
+  const status = run.failed > 0 ? `${run.failed} failed` : run.running ? "Working" : null;
+  const count = `${run.count} ${run.count === 1 ? "step" : "steps"}`;
+  const accent = captionTint(tokens, tokens.accent);
+  const caption = toolCaption(tokens);
+  const [width, setWidth] = React.useState<number>();
+  // Only measure the group bar, never each individual row in the transcript.
+  const roomy = width !== undefined && width >= tokens.fs(480);
+  const stacked = width !== undefined && width < 40 + tokens.fs(status ? 192 : 130);
+  const summary = compactKinds(run.kinds);
   return (
     <Pressable
-      onPress={() => (run.closed ? openRun(cardKey) : closeRun(cardKey, run))}
+      onLayout={(event) => setWidth(event.nativeEvent.layout.width)}
+      onPress={onPress}
       accessibilityRole="button"
-      accessibilityLabel={`${run.summary}. ${run.closed ? "Show all" : "Hide all"}`}
-      style={{
+      aria-expanded={!run.closed}
+      accessibilityState={{ expanded: !run.closed }}
+      hitSlop={3}
+      accessibilityLabel={[
+        count,
+        run.summary,
+        status,
+        run.failed && run.running ? "Working" : null,
+        run.closed ? "Show all" : "Hide all",
+      ]
+        .filter(Boolean)
+        .join(". ")}
+      style={({
+        pressed,
+        hovered,
+        focused,
+      }: {
+        pressed: boolean;
+        hovered?: boolean;
+        focused?: boolean;
+      }) => ({
         flexDirection: "row",
         alignItems: "center",
-        justifyContent: "space-between",
         gap: 8,
-        marginVertical: 4,
+        marginVertical: 3,
         paddingHorizontal: 10,
-        paddingVertical: 7,
-        borderRadius: 8,
+        paddingVertical: 6,
+        borderRadius: radius.block,
         borderWidth: 1,
-        borderColor: tokens.borderSubtle,
-        backgroundColor: tokens.surfaceGlass,
-      }}
+        borderColor: focused || pressed ? accent : withAlpha(accent, hovered ? 0.46 : 0.2),
+        backgroundColor:
+          hovered || pressed ? tokens.accentBg : withAlpha(accent, tokens.isDark ? 0.07 : 0.055),
+      })}
     >
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
-        <Glyph
-          name={run.closed ? "ChevronRight" : "ChevronDown"}
-          size={13}
-          color={tokens.foregroundMuted}
-        />
-        <Text
-          numberOfLines={1}
-          style={[
-            {
-              fontFamily: tokens.fontUi,
-              fontSize: tokens.fs(12),
-              fontWeight: "600",
-              color: tokens.foreground,
-              flexShrink: 1,
-            },
-            unselectable,
-          ]}
+      <Icon name="Layers" size={15} color={accent} />
+      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            flexWrap: "wrap",
+            columnGap: 8,
+            rowGap: 2,
+          }}
         >
-          {run.summary}
-        </Text>
-      </View>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-        {status ? (
           <Text
             style={[
-              { fontFamily: tokens.fontUi, fontSize: tokens.fs(11), color: statusColor },
+              caption,
+              { fontSize: tokens.fs(12), color: tokens.foreground, fontWeight: "600" },
               unselectable,
             ]}
           >
-            {status}
+            {count}
+          </Text>
+          {!stacked && summary ? (
+            <Text
+              numberOfLines={1}
+              style={[
+                caption,
+                {
+                  flex: 1,
+                  fontSize: tokens.fs(11.5),
+                  borderLeftWidth: 1,
+                  borderLeftColor: withAlpha(accent, 0.24),
+                  paddingLeft: 8,
+                },
+                unselectable,
+              ]}
+            >
+              {summary}
+            </Text>
+          ) : null}
+          {status && (
+            <ToolStatus
+              text={status}
+              tokens={tokens}
+              failed={run.failed > 0}
+              running={run.running}
+            />
+          )}
+        </View>
+        {stacked && summary ? (
+          <Text style={[caption, unselectable]} numberOfLines={1}>
+            {summary}
           </Text>
         ) : null}
-        <Text
-          style={[
-            { fontFamily: tokens.fontUi, fontSize: tokens.fs(11), color: tokens.foregroundMuted },
-            unselectable,
-          ]}
-        >
-          {run.count} {run.count === 1 ? "step" : "steps"} · {run.closed ? "Expand" : "Collapse"}
-        </Text>
       </View>
+      {roomy && (
+        <Text style={[caption, { color: accent, fontWeight: "500" }, unselectable]}>
+          {run.closed ? "Expand" : "Collapse"}
+        </Text>
+      )}
+      <Disclosure expanded={!run.closed} tokens={tokens} />
     </Pressable>
   );
 }

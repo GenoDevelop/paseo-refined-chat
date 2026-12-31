@@ -21,7 +21,7 @@ folds, and how it is coloured. Coverage of specialised events can differ by prov
 - **Images** in replies and image reads, with a viewer.
 - **Links** that show where they go and warn when the text disagrees with the target.
 - A read-only **file preview** in the side panel for a path in a reply or on a tool card, with the line marked.
-- Its own **find bar** (Ctrl/Cmd+F) that searches the whole chat, tool cards included.
+- A **find bar** (Ctrl/Cmd+F) that searches the messages loaded in the active chat, including tool cards.
 
 Refined Chat is an independent fork of [Beautiful Chat](https://github.com/ABorakati/beautiful-chat)
 by ABorakati. It is not affiliated with or endorsed by the upstream developer or Paseo. Both plugins
@@ -52,17 +52,26 @@ paseo plugin add git:GenoDevelop/paseo-refined-chat
 Or pin a published release by its tag:
 
 ```bash
-paseo plugin add git:GenoDevelop/paseo-refined-chat --ref v0.6.1
+paseo plugin add git:GenoDevelop/paseo-refined-chat --ref v0.7.0
 ```
 
 Requires **Paseo 0.14.0 or later**. Everything below is configured in
-**Settings → Plugins → Refined Chat**, and each setting is stored on the client you change it on.
+**Settings → Plugins → Refined Chat**. Browsers save settings locally. The native apps use
+profiles on the connected computer, shared by device class. iPhone and iPad have separate
+profiles and inherit the older iOS profile until their first change. Android uses brand and model.
 
 ---
 
 ## Settings
 
-![The settings page: Appearance open with a custom bold colour, Replies and prompts collapsed, Tool card folding open](docs/images/settings.png)
+**Live preview** follows the setting you edit. Try **Chat** for prompts, replies and diffs,
+**Tools** for running and finished cards, or **Long content** for terminal, code and prompt
+limits. The preview uses sample data. You can scroll, expand or hide it without changing your chat.
+
+Valid numbers, font names and hex colours appear in the preview as you type. Press Enter or leave
+the field to save. Buttons and switches still apply immediately.
+
+![Refined Chat settings with a sample conversation and diff alongside the controls](docs/images/settings.png)
 
 The settings page is grouped into collapsible sections; a section remembers whether you left it open.
 A setting that depends on another dims when it cannot apply, and says why.
@@ -110,8 +119,8 @@ settings control that text.
 | Markdown style | **Document** (airy), **Compact** (tight) or **Terminal** (body in the code face). |
 | File paths in replies | A file path in inline code opens a read-only side panel (default), or shows the file in your file manager. See [Opening files](#opening-files). |
 | Highlight marks | Draws `==text==` as a highlighter mark, in a palette colour or a custom one. Off by default: it is not standard Markdown, and an assistant writes it only if your instructions ask for it. Off shows the equals signs as typed. |
-| Enhanced prompt bubble | Includes expandable image thumbnails for Codex prompts recovered from local native history. Off uses Paseo for other providers or unavailable attachments. |
-| Selection actions | Selecting text in a card raises **Copy** and **Add to chat** (desktop and web). |
+| Enhanced prompt bubble | Includes expandable thumbnails for official Paseo image attachments, including Claude and remote clients. Off uses Paseo's own prompt bubble. |
+| Selection actions | On desktop and web, select text in a card for **Copy** and **Add to chat**. On a phone, open the entry in **Outline** and choose **Select text**. Add to chat keeps code indentation and inserts the selection into that chat’s composer. If no single draft is available, use **Copy**. |
 
 ### Tool card folding
 
@@ -119,15 +128,16 @@ Nothing folds on its own until you pick something here.
 
 | Setting | Effect |
 | --- | --- |
-| Bar over runs of cards | Off by default. Two or more tool and reasoning cards in a row get a bar above the first one: what they did ("Ran 3 commands, read 2 files, 1 thought"), how many are still working or failed, and one press that hides all the others or shows them again. Hidden cards are removed from the timeline rather than drawn empty, so a closed run leaves no gaps, and each card keeps its own open or folded state. A reply, a prompt, a to-do list or a notice ends a run. A tool call with no call id cannot be hidden and stays visible. A closed run opens again after the plugin is reloaded. |
+| Bar over runs of cards | Off by default. Two or more consecutive tool and reasoning cards share a bar showing the total, a breakdown such as “3 commands · 2 reads · 1 thought” and any ongoing work or failures. Press anywhere on the bar to fold or reopen the group. Each card keeps its own open or folded state. A reply, prompt, to-do list or notice ends a group. A tool call without a call ID stays visible. Reloading the plugin reopens folded groups. |
 | Collapse runs of cards | Shown when the bar is on. Never leaves a run to the bar. When finished folds the cards that have ended and leaves the ones still going drawn under the bar, taking them in as they end; Always closes it as soon as it has two cards and takes in those that follow. A failed card keeps its run open, as it keeps itself open, unless its kind is under Cards that start collapsed. A run you opened or closed with the bar keeps that state. |
 | Cards that start collapsed | Kinds drawn folded from the start, even while running and when the call fails. |
 | Cards to collapse when finished | Kinds that fold back up once they finish. A thinking stream stays open while it streams. A kind that already starts collapsed is dimmed here. |
 | Only fold longer cards | Keeps a card open while its output, code and diff add up to fewer lines than the limit. Dimmed when no kind is left to fold. |
 
 The kinds are Shell and Git, Writes, Edits, Reads, Questions (ask), Other tools and Thinking. Questions
-fold on finish only after all answers are recorded. A card you open or close yourself keeps its state. Expanded cards have a **Collapse** control at the
-bottom, so you do not scroll back to the header.
+fold on finish only after all answers are recorded. The plugin remembers recent manual choices as you
+scroll, even with grouping off. Long cards also have a **Collapse** button at the bottom. On desktop
+and web it brings the header back into view if needed.
 
 ![Folding: a read folded after it finished, a written file cut off after 30 lines, and command output with its middle folded](docs/images/folding.png)
 
@@ -140,10 +150,11 @@ five lines stays whole, and a running call is never folded.
 | --- | --- | --- |
 | **Long terminal output** | 20 lines | Text results (command output, errors, eval output, GitHub replies). They keep their start and end and fold the middle, because the error and the summary are at the end. |
 | **Long code and diffs** | 30 lines | File reads, writes, diffs, structured data (MCP input and response, GitHub files and requests, eval code, subagent prompts) and code blocks in replies. They show their first lines and fold the rest. Hub cards are not folded. |
-| **Long prompts** | 15 lines | A prompt shows its first rows behind **Show full prompt**. A long paragraph with no line breaks counts about 70 characters a line. |
+| **Long prompts** | 15 lines | A prompt shows its first rows behind **Show full prompt**. Long paragraphs use the screen width and font scale to estimate wrapping, up to 70 characters per row. |
 
-**Copy** always copies everything, and the find bar opens the folded blocks that hold what you search
-for, then folds them again when it closes. Text selection covers only the lines on screen.
+**Copy** takes the entire block. Text selection covers only the lines on screen. For queries of two
+or more characters, the find bar can temporarily open a matching fold in the active chat. Changing
+the query or closing the bar restores folds that you did not open yourself.
 
 ### Advanced
 
@@ -172,7 +183,7 @@ for, then folds them again when it closes. Text selection covers only the lines 
 | **Paseo tools** | Paseo's mark leads the card, and a created agent's provider carries its brand mark. |
 | **Checklist** | Phase name, per-task status and duration, and a blocked task with its reason. |
 | **Approval** | Risk class, the exact command, target path and working directory, with the approve and deny actions the host owns. |
-| **Prompt** | The authored turn on a raised surface with a copy button and the turn's token usage. |
+| **Prompt** | Text and images in a compact bubble with the time, copy action and available token counts underneath. |
 
 A tool the plugin has no typed card for still shows its output in the terminal frame, and a call that
 printed nothing says so. No card renders an empty panel.
@@ -203,6 +214,33 @@ differs from the real target, the icon turns into an amber warning and the bubbl
 paths and links on tool cards get the same underline. On a touch screen the underline stays permanent.
 
 ![Links in a reply: the full address in a bubble on hover, and an amber warning on a link whose text names another site](docs/images/links.png)
+
+## Codex references
+
+With **Assistant markdown** enabled, an attachment such as
+`:codex-file-citation{path="C:/work/Annual report.zip" purpose="output"}` appears as a card
+on its own or a short link within a sentence. File and folder references use the same opener as
+other reply paths. Archives go straight to the file manager. Code reviews and older citations like
+`【F:src/app.ts†L5-L12】` show the range and open the preview at the first line. Document pages,
+slides, sheet names and cell ranges are displayed as context.
+
+Web citations with a usable HTTP or HTTPS address open on click. References with only an ID,
+memory notes, drafts, inbox summaries and other Codex directives are informational. A directive
+cannot run an automation or issue a Git command. Examples in inline code and fenced code blocks
+keep their original spelling. Copying the whole reply preserves its source Markdown.
+
+## Side panels
+
+The **File preview**, **Plan** and **Conversation outline** panels keep their controls above the
+scrolling content. In a short window or with large text the controls can scroll independently.
+
+- **File preview** keeps a separate file and Back history in each workspace. Follow a link in
+  a Markdown file and press **Back** to return to the same reading position. Opening a file
+  from chat starts a fresh history for that workspace.
+- **Plan** keeps the plan in place while you compare it with a baseline from that conversation.
+  Close the comparison to return to your position. Copy and export use the current plan's Markdown.
+- **Conversation outline** keeps your search, filters and list position when you read an entry
+  and return. Use Space to toggle a focused filter on the web. Search applies to loaded history.
 
 ## Opening files
 
@@ -261,16 +299,17 @@ editor, which plugins cannot target: see the first
 
 ## What the plugin reads
 
-The plugin sends no telemetry and collects no credentials. Six things run on the daemon, each
-when a card or a pressed path needs it:
+The plugin sends no telemetry and collects no credentials. The daemon handles these requests for the connected client.
 
 | Purpose | What it reads |
 | --- | --- |
+| Prompt attachments | When an attachment is missing from a prompt, the daemon checks Paseo history for its message ID and reads the matching official image. |
 | Image previews (`file.image`) | A local image file an agent names, up to 3 MB, and only a recognised image type. The bytes go to the connected client. |
 | Edit line numbers | The file an edit refers to, up to 5 MB, to find where the text sits. Only a line number comes back. |
 | Syntax highlighting | The code a card shows, parsed by libraries installed with the plugin. |
 | Showing a file (`file.reveal`) | Nothing: it asks the platform file manager to select the path, without a shell command. |
 | File or folder (`file.kind`) | Nothing: a `stat` of a path from a reply, answering file, folder or missing. |
+| Documents (`file.document`, `file.pdf.page`) | Documents up to 20 MB under the same project restrictions as the text preview. In native apps the server renders one PDF page per request and returns the page as a PNG. |
 | Side panel (`file.read`) | The text of the file you pressed, up to 1 MB, only inside the agent's working directory unless you turn on **Preview files outside the project**. The text goes to your own panel. |
 
 Image previews, edit line numbers, `file.reveal` and `file.kind` are not limited to the agent's
@@ -286,6 +325,19 @@ Ctrl/Cmd+F on desktop and web and opens its own find bar over the chat. It searc
 has rendered, tool cards included. Enter moves to the next match, Shift+Enter to the previous one, and
 Escape closes the bar. It searches only messages the chat has loaded, so scroll up first to include
 older history.
+
+On phones, open **Outline → Find in chat** or start with `/outline`. Search the loaded
+prompts, replies, thoughts, questions, plans, errors and readable tool details. Use
+**Load earlier history** to expand the search. **View in context** and the arrow buttons
+let you read neighbouring entries inside the panel. Paseo does not expose a native scroll
+command for the underlying timeline.
+
+With **Selection actions** on, open an entry and tap **Select text**. Hold and drag over a
+passage, then use **Copy** or **Add to chat**. The second action appends a quote to the existing
+draft for this conversation when Paseo exposes one matching composer. Nothing is sent.
+Native plan export uses the system share sheet. Native typography uses the device interface
+and monospace fonts or an installed custom code font. Embedded fonts and pointer effects
+apply on desktop and web.
 
 To keep Paseo's native search, which also searches unloaded history, turn off **Assistant markdown** and
 **Enhanced prompt bubble**. Paseo then draws replies and prompts itself, and Ctrl/Cmd+F opens Paseo's
@@ -370,6 +422,7 @@ refined-chat/
   shared/                    # Contracts shared by client and server, one file per RPC
   client/
     live-renderers.tsx       # Timeline item to component mapping
+    tool-card-data.ts        # Provider payloads, errors and file contents for tool cards
     file-preview.tsx         # The File preview side panel and its store
     file-link.ts             # Parsing and resolving links to files, headings and lines
     settings-page.tsx        # Settings screen
@@ -389,11 +442,14 @@ refined-chat/
 ```bash
 npm ci
 npm run typecheck
+npm test
 paseo plugin reload refined-chat
 ```
 
-There is no automated test suite and no hosted CI: checks run locally, by hand, in a running Paseo
-(see [docs/TESTING.md](docs/TESTING.md)). For a manual release, see
+Use Node.js 22 or later. Installation builds the local PDF renderer. If you skip npm lifecycle
+scripts, run `node scripts/build-pdf-worker.cjs` after installing dependencies. Paseo's build
+runs this explicitly. Run the local tests before reloading the plugin in Paseo. Follow the
+[manual checks](docs/TESTING.md) to verify how it looks and behaves in the host. For a manual release, see
 [docs/RELEASING.md](docs/RELEASING.md). Contributions are welcome: see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 `.showcase/` renders the cards offline with React Native Web. To rebuild it:
@@ -413,22 +469,28 @@ in [NOTICE.md](NOTICE.md).
 Code is MIT-licensed; embedded fonts keep their own SIL OFL 1.1 terms. See [LICENSE](LICENSE),
 [NOTICE.md](NOTICE.md) and [third-party notices](THIRD_PARTY_NOTICES.md).
 
-### Codex prompt image recovery
+### Prompt image attachments
 
-Enhanced prompt cards recover embedded images from the local Codex session on the daemon. Matching requires the same agent session, an exact text block and a timestamp within two seconds; ambiguous matches remain empty. Only the latest 64 MiB of a session are scanned, individual data images are limited to about 3 MiB and at most six are returned. Older attachments outside that window, custom Codex homes not visible to the daemon and other providers may require the native Paseo bubble. Images appear under a separator above token usage and open the existing image viewer. No provider/model call is made.
+Enhanced prompt cards use official Paseo attachment metadata, matched by exact message ID. The connected daemon transfers image bytes over RPC, so local and remote clients use the same path for all providers. History pages are shared across mounted prompts; ordinary text messages do not retry an image lookup once verified. Refined Chat does not read Codex session files. Older messages without official attachments use Paseo's own prompt bubble when enhanced prompts are disabled.
 
 ### Codex sandbox links
 
-Markdown artifact links such as `[Report](sandbox:/C:/work/report.pdf)` and inline sandbox paths use the existing file opener. `sandbox:/C:/...`, `sandbox:C:\...` and `sandbox:/...` are recognized; percent-encoded filenames are decoded once. Previewable files follow the File paths in replies preference. This is path routing, not a Word/PDF renderer or a download from a remote Codex sandbox: the target must exist on the connected daemon. Network authorities and nested URL schemes are not resolved as sandbox files.
+Markdown artifact links such as `[Report](sandbox:/C:/work/report.pdf)` and inline sandbox paths use the existing file opener. `sandbox:/C:/...`, `sandbox:C:\...` and `sandbox:/...` are recognized; percent-encoded filenames are decoded once. Previewable files follow the File paths in replies preference. The target must exist on the connected computer. The plugin cannot download files from a remote Codex sandbox. Network authorities and nested URL schemes are not resolved as sandbox files.
 
 ### PDF and Word documents
 
-PDF, DOCX and DOC links open document cards when File paths in replies is set to the side panel. Desktop/web clients can download documents from the connected daemon; PDFs also use the browser PDF viewer, with fullscreen. Word documents are downloaded for opening in a compatible app. Preview/download reads are limited to 20 MB and to the agent project unless outside-project previews are enabled. Downloads and embedded PDF viewing are not exposed by the current plugin SDK on native iOS/Android; those clients show this limitation and the connected-computer file-manager action. Browser PDF support varies, so Download remains available.
+PDF, DOCX and DOC links open document cards when **File paths in replies** is set to the side
+panel. Desktop and web clients can download these files. PDFs also open in the browser viewer.
+On iOS and Android the connected computer renders one page at a time with a local PDFium
+worker. Tap the page for fullscreen and pinch to zoom. The preview is an image, so PDF text
+selection and interactive forms are unavailable. Use Paseo in a browser to save a PDF or
+Word document on the phone, or open it on the connected computer. Reads are limited to
+20 MB and to the agent project unless outside-project previews are enabled.
 
 ### HTML preview
 
-HTML and HTM files open as syntax-highlighted source. On desktop/web, Render switches to an isolated preview and Raw restores the original source. Inline scripts/styles and embedded images are supported; scripts cannot access Paseo, and external subresources, nested frames and form submissions are blocked. Relative CSS, JavaScript and image files are not fetched from the daemon. Native clients retain source view. Existing preview size and project-boundary settings still apply.
+HTML and HTM files open as syntax-highlighted source. On desktop, web and native apps with Paseo's HtmlFrame (available in 0.22.4), Render switches to an isolated preview and Raw restores the original source. Inline scripts/styles and embedded images are supported; scripts cannot access Paseo, and external subresources, nested frames and form submissions are blocked. Relative CSS, JavaScript and image files are not fetched from the daemon. Older native clients retain source view. Existing preview size and project-boundary settings still apply.
 
 ### Native Paseo prompt attachments
 
-On hosts that provide user-message images (Paseo 0.22.4), Refined Chat prefers UploadedImage metadata for every provider, including Claude. The connected daemon reads the uploaded path and sends image bytes over RPC, so clients do not need filesystem access to the daemon. Image-only prompts are supported. Thumbnails retain filenames, dimensions and byte size in the shared image viewer. Missing images and images exceeding 3 MiB show a placeholder. Messages without attachment metadata retain the older Codex native-history recovery path.
+On hosts that provide user-message images (Paseo 0.22.4), Refined Chat prefers UploadedImage metadata for every provider, including Claude. The connected daemon reads the uploaded path and sends image bytes over RPC, so clients do not need filesystem access to the daemon. Image-only prompts are supported. Thumbnails retain filenames, dimensions and byte size in the shared image viewer. Missing images and images exceeding 3 MiB show a placeholder. If the client omits attachment metadata, it is read from the canonical Paseo history by exact message ID. Codex session-file scanning is not used.

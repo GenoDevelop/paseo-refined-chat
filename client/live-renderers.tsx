@@ -1,17 +1,17 @@
+import { toolCardData, type LiveToolCallPayload } from "./tool-card-data";
+export { extractErrorText } from "./tool-card-data";
+import type { NoticeCalloutData, ReasoningTraceData, TaskListData, TaskItemData } from "../shared/contracts";
 import type { PromptImageFile } from "./prompt-images";
 import { promptImagesRpc } from "../shared/prompt-images-rpc";
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { collapseKind, startsExpanded } from "./tool-collapse";
-import { parsePlan, planTitle } from "./plan";
 import { rememberPlan, useHiddenPlanMessage } from "./plan-history";
 import { openPlanPreview, updatePlanPreview } from "./plan-preview";
 import { View } from "react-native";
 import { useAgent, usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { useRevealedText } from "@getpaseo/plugin/client/react-native";
 import type { PluginTimelineItemProps } from "@getpaseo/plugin/client";
-import type { PluginTheme } from "@getpaseo/plugin";
 import { buildThemeTokens } from "./components/theme-tokens";
-import { buildUnifiedDiffText } from "./components/diff-text";
 import { ToolCallout } from "./components/tool-callouts";
 import { ReasoningTrace } from "./components/reasoning-trace";
 import { TaskList } from "./components/task-list";
@@ -24,9 +24,8 @@ import { useFrostedGlass } from "./components/frosted";
 import type { TurnUsage } from "./components/user-message";
 import { NoticeCallout } from "./components/notice-callout";
 import { useEnhancerPreferences } from "./preferences";
-import { buildHubData } from "./hub-details";
 import { publishHubSnapshot } from "./hub-activity";
-import { openFilePreview } from "./file-preview";
+import { useAgentPathOpener, usePathOpener } from "./path-opener";
 import type { PathKind } from "./components/markdown/file-path";
 import { MarkdownView, RevealPathContext } from "./components/markdown/markdown-view";
 import { TimelineTailHub } from "./components/hub-live";
@@ -34,46 +33,11 @@ import { AssistantFooter } from "./components/turn-footer";
 import { SystemCard } from "./components/system-card";
 import { parseSystemEnvelope } from "./system-envelope";
 import { useIsTimelineTail } from "./timeline-tail";
-import { itemKey as runItemKey, reasoningCardId, runRowProps, toolCardId, useRunMember, useRunView } from "./card-runs";
+import { itemKey as runItemKey, reasoningCardId, runRowProps, toolCardId, useCardHidden, useRunMember, useRunView } from "./card-runs";
 import { RunBar } from "./components/run-bar";
-import type {
-  ToolCalloutData,
-  ToolCallKind,
-  ReasoningTraceData,
-  TaskListData,
-  TaskItemData,
-  EvalCell,
-  HubData,
-  McpToolData,
-  NoticeCalloutData,
-  PaseoToolData,
-  GitHubToolData,
-  AskQuestionData,
-} from "../shared/contracts";
-import { applyAnswers, askTranscript, isAskTool, parseAskQuestions, parseCodexQuestionMetadata } from "./ask-question";
 import { noteCodexAskReply, useCodexAsk, useIsCodexAskReply } from "./codex-ask";
-import { fileKindRpc, revealPathRpc } from "../shared/file-rpc";
-import { buildGitHubData } from "./github-request";
 import { useImageFile } from "./image-file";
 import { useEditAnchor } from "./edit-anchor";
-import { classifyShellTool } from "./tool-kind";
-import { extractToolText } from "./tool-text";
-
-type JsonValue = boolean | null | number | string | JsonValue[] | { [key: string]: JsonValue };
-
-function toJsonValue(value: unknown): JsonValue {
-  return value as JsonValue;
-}
-
-export interface LiveToolCallPayload {
-  name: string;
-  status: string;
-  detail?: Record<string, unknown>;
-  metadata?: Record<string, unknown>;
-  callId?: string;
-  error?: string | null;
-  phase?: string;
-}
 
 export interface LiveReasoningPayload {
   text: string;
@@ -89,282 +53,6 @@ export interface LiveNoticePayload {
   level: string;
   message: string;
   fatal?: boolean;
-}
-
-function extractStringProp(obj: unknown, key: string): string | undefined {
-  if (obj && typeof obj === "object" && key in obj) {
-    const val = Reflect.get(obj, key);
-    return typeof val === "string" ? val : undefined;
-  }
-  return undefined;
-}
-
-/** The eval result nests its cells under `details`, not under the call input. */
-interface RawEvalCell {
-  title?: unknown;
-  code?: unknown;
-  language?: unknown;
-  output?: unknown;
-}
-
-/**
- * Eval reports the source it ran and the text that source printed. Both live
- * inside the result payload, so reading only the top level yields a JSON blob
- * where the cell should be.
- */
-export function extractEvalCells(
-  detail: Record<string, unknown>,
-  input: Record<string, unknown>,
-  output: unknown,
-): EvalCell[] {
-  const container =
-    output && typeof output === "object" ? (output as Record<string, unknown>) : detail;
-  const details =
-    container.details && typeof container.details === "object"
-      ? (container.details as Record<string, unknown>)
-      : {};
-  const fallbackLanguage =
-    typeof details.language === "string"
-      ? details.language
-      : typeof input.language === "string"
-        ? input.language
-        : "js";
-
-  const raw = Array.isArray(details.cells) ? (details.cells as RawEvalCell[]) : [];
-  const cells = raw
-    .map((cell): EvalCell | null => {
-      const code = typeof cell.code === "string" ? cell.code : "";
-      if (!code) return null;
-      return {
-        title: typeof cell.title === "string" ? cell.title : undefined,
-        code,
-        language: normalizeKernel(
-          typeof cell.language === "string" ? cell.language : fallbackLanguage,
-        ),
-        output: typeof cell.output === "string" ? cell.output : undefined,
-      };
-    })
-    .filter((cell): cell is EvalCell => cell !== null);
-
-  if (cells.length > 0) return cells;
-
-  // A provider that does not nest still supplies the source on the call input.
-  const code = typeof input.code === "string" ? input.code : "";
-  if (!code) return [];
-  return [
-    {
-      title: typeof input.title === "string" ? input.title : undefined,
-      code,
-      language: normalizeKernel(fallbackLanguage),
-      output: extractContentText(container),
-    },
-  ];
-}
-
-/** Kernel ids are short; the highlighter names dialects in full. */
-function normalizeKernel(language: string): string {
-  const id = language.toLowerCase();
-  if (id === "py" || id === "python") return "python";
-  return "typescript";
-}
-
-/** A tool's human-readable text sits in the first text block of `content`. */
-export function extractContentText(container: Record<string, unknown>): string | undefined {
-  const content = container.content;
-  if (!Array.isArray(content)) return undefined;
-  for (const block of content) {
-    if (block && typeof block === "object") {
-      const text = (block as Record<string, unknown>).text;
-      if (typeof text === "string" && text.length > 0) return text;
-    }
-  }
-  return undefined;
-}
-
-/**
- * The readable message in a failed call's `error`, which each provider shapes
- * its own way. Claude hands over the raw tool result with the text in
- * `content`. `String()` on that record printed "[object Object]".
- */
-export function extractErrorText(error: unknown): string | null {
-  if (!error) return null;
-  if (typeof error === "string") return error;
-  if (typeof error !== "object") return String(error);
-  const record = error as Record<string, unknown>;
-  const text =
-    asString(record.content) ??
-    asString(record.message) ??
-    asString(record.text) ??
-    extractContentText(record);
-  return text ?? JSON.stringify(error);
-}
-
-/** Eval times the whole run and reports it beside the cells. */
-export function extractEvalDuration(output: unknown): number | undefined {
-  if (!output || typeof output !== "object") return undefined;
-  const details = (output as Record<string, unknown>).details;
-
-  if (!details || typeof details !== "object") return undefined;
-  const value = (details as Record<string, unknown>).durationMs;
-  return typeof value === "number" ? value : undefined;
-}
-
-function asString(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
-/**
- * One `task` call spawns a batch, so the card reads the call's own arguments:
- * the shared `context` and the `tasks` array. The result text only confirms
- * the ids, and it is absent while the call is still running, which is exactly
- * when the reader most wants to see what was sent.
- */
-export function buildSubagentBatch(input: Record<string, unknown>): ToolCalloutData["subagent"] {
-  const entries = Array.isArray(input.tasks) ? input.tasks : [];
-  const agents = entries.flatMap((entry, index) => {
-    if (!entry || typeof entry !== "object") return [];
-    const row = entry as Record<string, unknown>;
-    const brief = asString(row.task);
-    if (!brief) return [];
-    return [
-      {
-        name: asString(row.name) ?? `agent ${index + 1}`,
-        agentType: asString(row.agent) ?? "task",
-        task: brief,
-      },
-    ];
-  });
-  if (agents.length === 0) return undefined;
-  const context = asString(input.context);
-  return context ? { context, agents } : { agents };
-}
-
-/** Splits `mcp__server__tool` and keeps the call's own arguments and result. */
-export function buildMcpData(
-  rawName: string,
-  input: Record<string, unknown>,
-  output: unknown,
-  durationMs: number | undefined,
-): McpToolData {
-  const parts = rawName.replace(/^mcp__/, "").split("__");
-  return {
-    server: parts.length > 1 ? (parts[0] ?? "mcp") : "mcp",
-    tool: parts.length > 1 ? parts.slice(1).join(" / ") : (parts[0] ?? rawName),
-    arguments: input,
-    // An MCP server answers with content blocks. Keeping the envelope here put
-    // `{"content":[{"type":"text",…}]}` in the response panel, so the prose is
-    // unwrapped first and only a genuinely structured payload stays an object.
-    result:
-      (output && typeof output === "object"
-        ? extractContentText(output as Record<string, unknown>)
-        : undefined) ?? (output === "" ? undefined : output),
-    durationMs,
-  };
-}
-
-/** Paseo's own agent tools. Only `create_agent` carries a record worth a card. */
-export function buildPaseoData(
-  rawName: string,
-  input: Record<string, unknown>,
-  outputText: string | undefined,
-  durationMs: number | undefined,
-): PaseoToolData | undefined {
-  if (rawName !== "create_agent") return undefined;
-  const provider = asString(input.provider) ?? "agent";
-  const [providerId, model] = provider.split("/");
-  return {
-    id: `paseo-${rawName}`,
-    tool: "create_agent",
-    durationMs,
-    createAgent: {
-      title: asString(input.title) ?? "New agent",
-      provider: providerId ?? provider,
-      model: model ?? asString(input.model),
-      initialPrompt: asString(input.initialPrompt) ?? "",
-      agentId: outputText?.match(/[0-9a-f]{8}-[0-9a-f-]{27}/i)?.[0],
-      status: "created",
-    },
-  };
-}
-
-/** Extension to the language ids the highlighter and the devicons share. */
-const LANGUAGE_BY_EXTENSION: Record<string, string> = {
-  ts: "typescript",
-  mts: "typescript",
-  cts: "typescript",
-  tsx: "typescript",
-  js: "javascript",
-  mjs: "javascript",
-  cjs: "javascript",
-  jsx: "javascript",
-  py: "python",
-  rs: "rust",
-  go: "go",
-  sh: "bash",
-  bash: "bash",
-  zsh: "bash",
-  json: "json",
-  jsonc: "json",
-  md: "markdown",
-  markdown: "markdown",
-  html: "html",
-  htm: "html",
-  css: "css",
-  scss: "css",
-  sass: "css",
-  sql: "sql",
-  yml: "yaml",
-  yaml: "yaml",
-};
-
-/**
- * The language a file is written in, read from its path.
- *
- * Nothing upstream reports this, so the callout used to carry no language at
- * all: the header fell back to a letter monogram and the code block assumed
- * TypeScript, which mislabels every Python or Rust read it renders.
- */
-export function languageFromPath(filePath?: string): string | undefined {
-  if (!filePath) return undefined;
-  const base = (filePath.toLowerCase().split(/[/\\]/).pop() ?? "").split(/[\s:?#]/)[0] ?? "";
-  if (base === "dockerfile" || base.startsWith("dockerfile.")) return "docker";
-  if (!base.includes(".")) return undefined;
-  const ext = base.split(".").pop() ?? "";
-  return LANGUAGE_BY_EXTENSION[ext];
-}
-
-/**
- * What pressing a path does: a file goes to the side panel when the setting
- * says so, anything else to the file manager. A folder has nothing to read,
- * and the panel itself says why it cannot show a file, so only a file goes
- * there. Without a known `kind` (a tool card's path) the disk is asked.
- */
-function usePathOpener(
-  cwd: string | undefined | null,
-  workspaceId: string | undefined | null,
-  pathOpens: string,
-): (path: string, kind?: PathKind) => void {
-  const revealPath = useRpc(revealPathRpc);
-  const fileKind = useRpc(fileKindRpc);
-  return useCallback(
-    (path: string, kind?: PathKind) => {
-      const reveal = () => void revealPath({ cwd: cwd ?? "", path }).catch(() => {});
-      const canPreview = pathOpens === "panel" && workspaceId && cwd;
-      const show = () => (canPreview && openFilePreview(workspaceId, cwd, path)) || reveal();
-      if (kind === "file") return show();
-      // `~/.gitconfig` or `C:\work\Makefile` reads like a folder: no trailing
-      // separator and no extension to tell. Only the disk knows, so ask first.
-      if (canPreview && !/[\\/]$/.test(path.trim())) {
-        fileKind({ cwd, path }).then(
-          (answer) => (answer.kind === "file" ? show() : reveal()),
-          reveal,
-        );
-        return;
-      }
-      reveal();
-    },
-    [cwd, fileKind, pathOpens, revealPath, workspaceId],
-  );
 }
 
 export function LiveToolCallRenderer({
@@ -393,226 +81,12 @@ export function LiveToolCallRenderer({
       && typeof data.detail.text === "string" ? data.detail.text : undefined,
   );
   const runKey = `tool:${data.callId ?? data.name}:${timestamp.getTime()}`;
+  const stateKey = JSON.stringify([agentId, "tool", data.callId || runKey]);
 
-  const calloutData = useMemo((): ToolCalloutData => {
-    const rawName = (data.name || "").toLowerCase();
-    const detail = (data.detail && typeof data.detail === "object" ? data.detail : {}) as Record<
-      string,
-      unknown
-    >;
-    const detailType = typeof detail.type === "string" ? detail.type.toLowerCase() : "";
-    const input = (
-      detail.input && typeof detail.input === "object"
-        ? detail.input
-        : detail.arguments && typeof detail.arguments === "object"
-          ? detail.arguments
-          : detail.args && typeof detail.args === "object"
-            ? detail.args
-            : {}
-    ) as Record<string, unknown>;
-    const output = detail.output ?? detail.result ?? detail.content ?? "";
-
-    // Universal path extraction across OMP, Paseo, Claude, and Codex formats
-    const filePath: string | undefined =
-      (typeof detail.filePath === "string" ? detail.filePath : undefined) ||
-      (typeof input.path === "string" ? input.path : undefined) ||
-      (typeof input.filePath === "string" ? input.filePath : undefined) ||
-      (typeof input.file_path === "string" ? input.file_path : undefined) ||
-      (typeof detail.path === "string" ? detail.path : undefined);
-
-    // Universal command extraction
-    const command: string | undefined =
-      (typeof detail.command === "string" ? detail.command : undefined) ||
-      (typeof input.command === "string" ? input.command : undefined) ||
-      (typeof detail.input === "string" ? detail.input : undefined);
-
-    // Universal code / file content extraction
-    const code: string | undefined =
-      (typeof detail.content === "string" ? detail.content : undefined) ||
-      (typeof output === "string" ? output : undefined) ||
-      (typeof input.content === "string" ? input.content : undefined);
-
-    // Universal diff extraction. A provider that ships an edit as before and
-    // after text instead of a patch (opencode, Claude, Codex) gets the same
-    // treatment the host's own view gives it: the diff is computed from the
-    // pair, so the card shows the change rather than a bare summary line.
-    const editOld =
-      asString(detail.oldString) ?? asString(input.oldString) ?? asString(input.old_string);
-    const editNew =
-      asString(detail.newString) ?? asString(input.newString) ?? asString(input.new_string);
-    const computedEditDiff: string | undefined =
-      (rawName === "edit" || detailType === "edit") &&
-      (editOld !== undefined || editNew !== undefined)
-        ? buildUnifiedDiffText(editOld ?? "", editNew ?? "") || undefined
-        : undefined;
-    const providerDiff: string | undefined =
-      (typeof detail.unifiedDiff === "string" ? detail.unifiedDiff : undefined) ||
-      (typeof detail.diff === "string" ? detail.diff : undefined) ||
-      extractStringProp(output, "diff") ||
-      undefined;
-    const diff: string | undefined = providerDiff || computedEditDiff;
-    // A read that began mid-file reports where. The first line is 1.
-    const readOffset = typeof detail.offset === "number" ? detail.offset : undefined;
-    const startLine =
-      (rawName === "read" || detailType === "read") && readOffset !== undefined && readOffset >= 1
-        ? Math.floor(readOffset)
-        : undefined;
-
-    // A tool that answers with content blocks carries its prose in
-    // `content[0].text`. That text is allowed to be empty — a `hub wait` job
-    // snapshot puts everything in `details` and nothing in the text — so there
-    // is deliberately no stringify fallback here: a card renders from its typed
-    // record instead. Stringifying the envelope is what printed raw JSON.
-    const outputText: string | undefined =
-      typeof output === "string" ? output : extractToolText(output);
-    // A failed call can carry its message beside the detail rather than in it,
-    // which left the card saying the command printed nothing.
-    const errorText =
-      data.status === "failed" && typeof data.error === "string" && data.error.trim()
-        ? data.error
-        : undefined;
-    const durationMs =
-      typeof detail.durationMs === "number" ? detail.durationMs : extractEvalDuration(output);
-    let toolKind: ToolCallKind = "bash";
-    const plan = parsePlan(rawName, detail, data.metadata, data.status);
-    let hub: HubData | undefined;
-    let mcp: McpToolData | undefined;
-    let subagent: ToolCalloutData["subagent"];
-    let paseo: PaseoToolData | undefined;
-    let github: GitHubToolData | undefined;
-    let evalCells: EvalCell[] = [];
-    let askQuestions: AskQuestionData[] = [];
-    let title = data.name || "tool";
-
-    const isGitHubTool =
-      rawName === "github" ||
-      detailType === "github" ||
-      filePath === "xd://github" ||
-      filePath?.startsWith("xd://github/") === true;
-    const isGitCommand =
-      rawName === "git" || detailType === "git" || /^\s*git(?:\.exe)?(?:\s|$)/i.test(command ?? "");
-
-    if (isGitHubTool) {
-      toolKind = "github";
-      // A device call is a write: `content` is the request, and the tool's own
-      // result text is the reply. They are read separately here because the
-      // generic `code` extraction prefers whichever it finds first, which drew
-      // the request twice and the answer never.
-      const request = asString(input.content) ?? asString(detail.content);
-      const reply = outputText && outputText !== request ? outputText : undefined;
-      github = buildGitHubData(request, reply);
-      title = github
-        ? [github.op, github.repo, github.subject].filter(Boolean).join(" ")
-        : "GitHub";
-    } else if (isGitCommand) {
-      toolKind = "git";
-      title = command ? `$ ${command.trim().replace(/\s+/g, " ")}` : "Git command";
-    } else if (rawName === "read" || detailType === "read") {
-      toolKind = "read";
-      title = filePath ? filePath.split(/[/\\]/).pop() || filePath : "Read file";
-    } else if (rawName === "write" || detailType === "write") {
-      toolKind = "write";
-      title = filePath ? filePath.split(/[/\\]/).pop() || filePath : "Write file";
-    } else if (rawName === "edit" || detailType === "edit") {
-      toolKind = "edit";
-      title = filePath ? filePath.split(/[/\\]/).pop() || filePath : "Edit file";
-    } else if (classifyShellTool(rawName, detailType)) {
-      toolKind = classifyShellTool(rawName, detailType) ?? "bash";
-      title = command ? `$ ${command.trim().replace(/\s+/g, " ")}` : "Execute command";
-    } else if (rawName === "thinking") {
-      toolKind = "thinking";
-      title = "Reasoning Process";
-    } else if (
-      rawName === "create_agent" ||
-      rawName === "list_providers" ||
-      rawName === "list_models" ||
-      rawName === "get_agent_activity" ||
-      rawName === "send_agent_prompt" ||
-      rawName === "get_agent_status"
-    ) {
-      toolKind = "paseo";
-      title = `Paseo: ${rawName}`;
-      paseo = buildPaseoData(rawName, input, outputText, durationMs);
-    } else if (rawName.startsWith("mcp__") || rawName === "mcp") {
-      toolKind = "mcp";
-      title = rawName.replace(/^mcp__/, "").replace(/__/g, " / ");
-      mcp = buildMcpData(rawName, input, output, durationMs);
-    } else if (plan) {
-      toolKind = "plan";
-      title = planTitle(plan.text);
-    } else if (isAskTool(rawName)) {
-      toolKind = "ask";
-      askQuestions = applyAnswers(parseAskQuestions(input), [detail, output], outputText);
-      if (rawName === "request_user_input") {
-        const questions = parseCodexQuestionMetadata(data.metadata);
-        if (questions.length) askQuestions = questions;
-      }
-      if (!askQuestions.length && codexAsk.questions.length) askQuestions = codexAsk.questions;
-      const first = askQuestions[0];
-      const lead = first?.question || first?.header || "User Decision";
-      title = askQuestions.length > 1 ? `${lead} (+${askQuestions.length - 1} more)` : lead;
-    } else if (rawName === "hub") {
-      toolKind = "hub";
-      title = `Hub: ${String(input.op || "operation")}`;
-      hub = buildHubData(input, outputText, output);
-    } else if (rawName === "eval") {
-      toolKind = "eval";
-      evalCells = extractEvalCells(detail, input, output);
-      const cellTitle = evalCells.find((cell) => cell.title)?.title;
-      title = cellTitle ? `Eval: ${cellTitle}` : "Eval Kernel";
-    } else if (rawName === "task") {
-      toolKind = "task";
-      subagent = buildSubagentBatch(input);
-      const count = subagent?.agents.length ?? 0;
-      title =
-        count === 1 ? (subagent?.agents[0]?.name ?? "Subagent") : `${count || "No"} subagents`;
-    }
-
-    const exitCodeCandidate =
-      typeof detail.exitCode === "number"
-        ? detail.exitCode
-        : typeof detail.code === "number"
-          ? detail.code
-          : undefined;
-
-    return {
-      id: data.callId ?? runKey,
-      tool: toolKind,
-      title,
-      status:
-        data.status === "running" ? "running" : data.status === "failed" ? "failed" : "completed",
-      filePath,
-      // Keep the full command available when the single-line header is collapsed.
-      command,
-      language:
-        toolKind === "bash" || toolKind === "shell" || toolKind === "git"
-          ? "bash"
-          : languageFromPath(filePath),
-      // A github card reads its typed record; leaving `code` and `output` set
-      // would draw the request and the reply a second time.
-      code: toolKind === "github" ? undefined : code,
-      startLine,
-      diff,
-      diffComputed: !providerDiff && computedEditDiff !== undefined ? true : undefined,
-      editNewText: !providerDiff && computedEditDiff !== undefined ? editNew : undefined,
-      output: toolKind === "github" || evalCells.length > 0 ? undefined :
-        (toolKind === "ask" ? codexAsk.transcript || askTranscript(detail, outputText) : outputText) || errorText,
-      cells: evalCells.length > 0 ? evalCells : undefined,
-      askQuestions: askQuestions.length > 0 ? askQuestions : undefined,
-      plan,
-      askTranscript: askQuestions.length === 0 ? codexAsk.transcript : undefined,
-      // The first question, for the code that predates several per call.
-      askOptions: askQuestions[0]?.options.length ? askQuestions[0].options : undefined,
-      askAnswer: askQuestions[0]?.answers.length ? askQuestions[0].answers : undefined,
-      exitCode: exitCodeCandidate,
-      durationMs,
-      hub,
-      subagent,
-      mcp,
-      paseo,
-      github,
-    };
-  }, [data, runKey, codexAsk.questions, codexAsk.transcript]);
+  const calloutData = useMemo(
+    () => toolCardData(data, runKey, { questions: codexAsk.questions, transcript: codexAsk.transcript }),
+    [data, runKey, codexAsk.questions, codexAsk.transcript],
+  );
 
   useEffect(() => {
     if (calloutData.plan) {
@@ -643,13 +117,13 @@ export function LiveToolCallRenderer({
     timestamp.getTime(),
     {
       kind: calloutData.tool === "plan" ? "plan" : collapseKind(calloutData.tool),
-      status: calloutData.status === "completed" ? "done" : calloutData.status,
+      status: calloutData.status === "running" || calloutData.status === "failed" ? calloutData.status : "done",
     },
     preferences.cardRunBar && !codexAsk.hidden,
   );
   // A card still going stays drawn under the bar of its closed run.
   const runClosed =
-    useRunView(agentId, runKey)?.closed === true &&
+    useRunView(agentId, runKey, preferences.cardRunBar)?.closed === true &&
     preferences.cardRunBar &&
     calloutData.status !== "running";
 
@@ -673,7 +147,9 @@ export function LiveToolCallRenderer({
   );
 
   const imageFile = useImageFile(
-    calloutData.tool === "read" || calloutData.tool === "write" ? calloutData.filePath : undefined,
+    calloutData.status === "completed" && (calloutData.tool === "read" || calloutData.tool === "write")
+      ? calloutData.filePath
+      : undefined,
     cwd,
   );
 
@@ -691,12 +167,14 @@ export function LiveToolCallRenderer({
     <View {...runRowProps(runKey)} nativeID={data.callId ? `refined-outline:${agentId}:${data.callId}` : undefined}>
       <RunBar agentId={agentId} cardKey={runKey} enabled={preferences.cardRunBar} rule={preferences.cardRunCollapse} startCollapsed={preferences.startCollapsedKinds} tokens={tokens} />
       <ToolCallout
+        key={stateKey}
         data={calloutData}
         revealKey={data.callId ? `${agentId}:${data.callId}` : undefined}
         planAgentId={agentId}
         onOpenPlan={workspaceId && calloutData.plan ? () => openPlanPreview(workspaceId, calloutData.id, calloutData.plan!, agentId) : undefined}
         tokens={tokens}
-        stateKey={preferences.cardRunBar ? runKey : undefined}
+        stateKey={stateKey}
+        rememberAutomatic={preferences.cardRunBar}
         defaultExpanded={isExpanded}
         autoCollapse={
           preferences.autoCollapseKinds.length > 0
@@ -704,7 +182,7 @@ export function LiveToolCallRenderer({
             : undefined
         }
         onRevealPath={handleRevealPath}
-        imageFile={imageFile}
+        imageFile={calloutData.status === "completed" ? imageFile : undefined}
         editLine={editLine}
         cwd={cwd}
         shellMaxLines={preferences.shellMaxLines}
@@ -721,29 +199,34 @@ export function LiveToolCallRenderer({
   );
 }
 
-export function LiveReasoningRenderer({
+export function LiveReasoningRenderer(props: PluginTimelineItemProps<LiveReasoningPayload>) {
+  const { agentId, item, timestamp } = props;
+  const { cardRunBar } = useEnhancerPreferences();
+  const streaming = item.data.phase === "streaming";
+  const runKey = reasoningCardId(agentId, timestamp.getTime(), streaming ? "" : item.data.text);
+  const hidden = useCardHidden(runKey, cardRunBar && !streaming);
+  if (hidden) return null;
+  return <VisibleReasoning {...props} runKey={runKey} />;
+}
+
+function VisibleReasoning({
   agentId,
   item,
   theme,
   timestamp,
-}: PluginTimelineItemProps<LiveReasoningPayload>) {
+  runKey,
+}: PluginTimelineItemProps<LiveReasoningPayload> & { runKey: string }) {
   const preferences = useEnhancerPreferences();
-  // Traces stamped in the same second share a timestamp, so a finished one is
-  // told apart by its text. A streaming one keeps a key that holds still.
-  const runKey =
-    item.data.phase === "streaming"
-      ? `reasoning:${timestamp.getTime()}`
-      : `${reasoningCardId(item.data.text)}:${timestamp.getTime()}`;
   useRunMember(
     agentId,
     runKey,
-    reasoningCardId(item.data.text),
+    runKey,
     timestamp.getTime(),
     { kind: "thinking", status: item.data.phase === "streaming" ? "running" : "done" },
     preferences.cardRunBar,
   );
   const runClosed =
-    useRunView(agentId, runKey)?.closed === true &&
+    useRunView(agentId, runKey, preferences.cardRunBar)?.closed === true &&
     preferences.cardRunBar &&
     item.data.phase !== "streaming";
   const tokens = useMemo(
@@ -838,7 +321,8 @@ export function LiveReasoningRenderer({
       <ReasoningTrace
         data={reasoningData}
         tokens={tokens}
-        stateKey={preferences.cardRunBar ? runKey : undefined}
+        stateKey={JSON.stringify([agentId, "reasoning", runKey])}
+        rememberAutomatic={preferences.cardRunBar}
         defaultExpanded={
           !preferences.startCollapsedKinds.includes("thinking") && data.phase === "streaming"
         }
@@ -929,7 +413,7 @@ export function LiveAssistantRenderer({
   // off an `assistant_message` item that no longer exists. Rebuild it where the
   // host puts it: under the newest message, once, not under every reply.
   const itemKey = `assistant:${timestamp.getTime()}`;
-  const isTail = useIsTimelineTail(itemKey);
+  const isTail = useIsTimelineTail(agentId, itemKey);
   const runKey = runItemKey("assistant", item.data.text, timestamp.getTime());
   useRunMember(agentId, runKey, undefined, timestamp.getTime(), undefined, preferences.cardRunBar);
 
@@ -940,16 +424,14 @@ export function LiveAssistantRenderer({
 
   // A path in inline code reveals the same way a tool card's file name does.
   // Without a working directory a relative path has nothing to resolve against.
-  const cwd = useAgent(agentId, (agent) => agent.cwd);
-  const workspaceId = useAgent(agentId, (agent) => agent.workspaceId);
-  const handleRevealPath = usePathOpener(cwd, workspaceId, preferences.pathOpens);
+  const handleRevealPath = useAgentPathOpener(agentId, preferences.pathOpens);
 
   return (
     <View {...runRowProps(runKey)}>
       {envelope ? (
         <SystemCard envelope={envelope} tokens={tokens} />
       ) : (
-        <RevealPathContext.Provider value={cwd ? handleRevealPath : null}>
+        <RevealPathContext.Provider value={handleRevealPath}>
           <MarkdownView
             text={item.data.text}
             tokens={tokens}
@@ -1042,29 +524,38 @@ export function LiveUserMessageRenderer({
   timestamp,
 }: PluginTimelineItemProps<LiveUserMessagePayload>) {
   const loadPromptImages = useRpc(promptImagesRpc);
-  const [recoveredImages, setRecoveredImages] = useState<string[]>([]);
-  const [officialImages, setOfficialImages] = useState<PromptImageFile[]>([]);
-  const [imageDetails, setImageDetails] = useState<Array<{ width: number | null; height: number | null; bytes: number }>>([]);
+  const { text, messageId } = item.data;
+  const needsHistory = !!messageId && !item.data.images?.length && !item.data.imageFiles?.length && text.length <= 65536;
   const promptTime = timestamp.getTime();
+  const identity = useMemo(() => ({ agentId, messageId, text, timestamp: promptTime }), [agentId, messageId, text, promptTime]);
+  const [recovery, setRecovery] = useState<{ identity: typeof identity; files: PromptImageFile[] }>();
+  const current = recovery?.identity === identity ? recovery : undefined;
+  const officialImages = needsHistory ? current?.files : undefined;
   useEffect(() => {
-    let cancelled = false, timer: ReturnType<typeof setTimeout> | undefined;
-    setRecoveredImages([]); setOfficialImages([]); setImageDetails([]);
-    if (item.data.images?.length || item.data.imageFiles?.length) return;
+    if (!needsHistory) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     async function load(attempt: number) {
       try {
-        const result = await loadPromptImages({ agentId, text: item.data.text, timestamp: promptTime, messageId: item.data.messageId });
+        const result = await loadPromptImages(identity);
         if (cancelled) return;
-        setRecoveredImages(result.images); setOfficialImages(result.imageFiles || []); setImageDetails(result.imageDetails || []);
-        if (!result.matched && attempt < 3 && Date.now() - promptTime < 60000) timer = setTimeout(() => void load(attempt + 1), 2000);
-      } catch { /* Ordinary prompts and unsupported providers keep their text. */ }
+        if (!result.matched && attempt < 3 && Date.now() - promptTime < 60000) {
+          timer = setTimeout(() => void load(attempt + 1), 2000);
+          return;
+        }
+        // Avoid a second paint for the common text-only case.
+        if (result.imageFiles.length || !text.trim()) setRecovery({ identity, files: result.imageFiles });
+      } catch {
+        if (!cancelled && !text.trim()) setRecovery({ identity, files: [] });
+      }
     }
     void load(0);
-    return () => { cancelled = true; if (timer) clearTimeout(timer); };
-  }, [agentId, item.data.text, item.data.images, item.data.imageFiles, item.data.messageId, promptTime, loadPromptImages]);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [identity, needsHistory, promptTime, text, loadPromptImages]);
   const preferences = useEnhancerPreferences();
   const matchesAsk = useIsCodexAskReply(agentId, item.data.text);
-  const hiddenPlan = useHiddenPlanMessage(agentId, item.data.messageId, item.data.text, Boolean(item.data.images?.length || item.data.imageFiles?.length || officialImages.length));
-  const hiddenAskReply = (matchesAsk || hiddenPlan) && !item.data.images?.length && !item.data.imageFiles?.length && !officialImages.length;
+  const hiddenPlan = useHiddenPlanMessage(agentId, item.data.messageId, item.data.text, Boolean(item.data.images?.length || item.data.imageFiles?.length || officialImages?.length));
+  const hiddenAskReply = (matchesAsk || hiddenPlan) && !item.data.images?.length && !item.data.imageFiles?.length && !officialImages?.length;
   useEffect(() => {
     if (hiddenAskReply) noteCodexAskReply(agentId, item.data.messageId, item.data.text);
   }, [hiddenAskReply, agentId, item.data.messageId, item.data.text]);
@@ -1083,41 +574,10 @@ export function LiveUserMessageRenderer({
     undefined,
     preferences.cardRunBar && !hiddenAskReply,
   );
-  const paseo = usePaseo();
-  const handle = useMemo(() => paseo.agents.ref(agentId), [paseo, agentId]);
 
-  // Decided once, on mount: a replayed turn must not borrow later figures.
-  const observedLive = useMemo(
-    () => Date.now() - timestamp.getTime() < LIVE_WINDOW_MS,
-    [timestamp],
-  );
-
-  const snapshot = useAgent(agentId, (agent) => ({
-    status: agent.status,
-    updatedAt: agent.updatedAt,
-  }));
-  const running = snapshot?.status === "running";
-
-  const [usage, setUsage] = useState<TurnUsage | null>(null);
-  const [frozen, setFrozen] = useState(false);
-
-  useEffect(() => {
-    if (!observedLive || frozen) return;
-    let cancelled = false;
-    handle
-      .refresh()
-      .then((result) => {
-        if (cancelled || !result) return;
-        const next = result.agent.lastUsage;
-        if (next) setUsage(next);
-        // The turn has settled, so this reading is final.
-        if (next && !running) setFrozen(true);
-      })
-      .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
-  }, [handle, observedLive, frozen, running, snapshot?.updatedAt]);
+  // Decide once per prompt. Older history has no turn-specific usage and
+  // should not subscribe to the agent's updates as new replies stream.
+  const observedLive = useMemo(() => Date.now() - promptTime < LIVE_WINDOW_MS, [identity]);
 
   // The same envelopes reach this item kind on some hosts and on history
   // replay. A job result is not something the user said, so it never takes the
@@ -1125,24 +585,64 @@ export function LiveUserMessageRenderer({
   const envelope = useMemo(() => parseSystemEnvelope(item.data.text), [item.data.text]);
 
   if (hiddenAskReply) return null;
+  const prompt = {
+    text,
+    imageFiles: item.data.imageFiles?.length ? item.data.imageFiles : officialImages,
+    attachmentPending: needsHistory && !current,
+    images: item.data.images,
+    timestamp,
+    tokens,
+    maxLines: preferences.promptMaxLines,
+  };
 
   return (
     <View {...surfaceProps(runRowProps(runItemKey("user", item.data.text, timestamp.getTime())), promptRowAnchor(item.data.messageId))}>
       {envelope ? (
         <SystemCard envelope={envelope} tokens={tokens} />
-      ) : (
-        <UserMessage
-          text={item.data.text}
-          imageFiles={item.data.imageFiles?.length ? item.data.imageFiles : officialImages}
-          images={item.data.images?.length ? item.data.images : recoveredImages}
-          imageDetails={item.data.images?.length ? undefined : imageDetails}
-          timestamp={timestamp}
-          tokens={tokens}
-          maxLines={preferences.promptMaxLines}
-          usage={observedLive ? usage : null}
-          pending={running && !frozen}
+      ) : observedLive ? (
+        <ObservedPrompt
+          key={JSON.stringify([agentId, messageId, promptTime])}
+          agentId={agentId}
+          prompt={prompt}
         />
+      ) : (
+        <UserMessage {...prompt} />
       )}
     </View>
   );
+}
+
+interface UsageReading {
+  usage?: TurnUsage;
+  frozen: boolean;
+}
+
+function ObservedPrompt({ agentId, prompt }: {
+  agentId: string;
+  prompt: React.ComponentProps<typeof UserMessage>;
+}) {
+  const [reading, update] = useState<UsageReading>({ frozen: false });
+  return (
+    <>
+      {!reading.frozen && <UsageObserver agentId={agentId} update={update} />}
+      <UserMessage {...prompt} usage={reading.usage} pending={!reading.frozen} />
+    </>
+  );
+}
+
+// Unmount the subscription once the turn has reported its final usage.
+function UsageObserver({ agentId, update }: { agentId: string; update: (reading: UsageReading) => void }) {
+  const paseo = usePaseo();
+  const handle = useMemo(() => paseo.agents.ref(agentId), [paseo, agentId]);
+  const status = useAgent(agentId, (agent) => agent.status);
+  const updatedAt = useAgent(agentId, (agent) => agent.updatedAt);
+  useEffect(() => {
+    let cancelled = false;
+    handle.refresh().then((result) => {
+      const usage = result?.agent.lastUsage;
+      if (!cancelled && usage) update({ usage, frozen: status !== "running" });
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [handle, status, updatedAt, update]);
+  return null;
 }

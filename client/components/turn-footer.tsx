@@ -1,6 +1,6 @@
-import React, { useCallback, useMemo, useState } from "react";
+import React, { useMemo } from "react";
 import { View, Text, Pressable, StyleSheet } from "react-native";
-import { copyText } from "@getpaseo/plugin/client/react-native";
+import { useCopy } from "./use-copy";
 import { Glyph } from "./glyph";
 import { unselectable } from "./selection";
 import { formatMessageTime } from "./message-time";
@@ -27,21 +27,8 @@ interface AssistantFooterProps {
   tokens: ExtendedThemeTokens;
 }
 
-const COPIED_MS = 1600;
-
 export function AssistantFooter({ text, at, tokens }: AssistantFooterProps) {
-  const [copied, setCopied] = useState(false);
-
-  const handleCopy = useCallback(() => {
-    void copyText(text)
-      .then(() => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), COPIED_MS);
-      })
-      .catch(() => {
-        // Clipboard access can be denied; the label simply does not change.
-      });
-  }, [text]);
+  const { copy, copied, failed } = useCopy(text);
 
   const styles = useMemo(
     () =>
@@ -50,6 +37,7 @@ export function AssistantFooter({ text, at, tokens }: AssistantFooterProps) {
           flexDirection: "row",
           alignItems: "center",
           gap: 8,
+          flexWrap: "wrap",
           marginTop: 6,
         },
         copyButton: {
@@ -68,7 +56,7 @@ export function AssistantFooter({ text, at, tokens }: AssistantFooterProps) {
           fontFamily: tokens.fontUi,
           fontSize: tokens.fs(11),
           fontWeight: "500",
-          color: copied ? tokens.success : tokens.foregroundMuted,
+          color: failed ? tokens.danger : copied ? tokens.success : tokens.foregroundMuted,
           ...unselectable,
         },
         time: {
@@ -78,7 +66,7 @@ export function AssistantFooter({ text, at, tokens }: AssistantFooterProps) {
           ...unselectable,
         },
       }),
-    [tokens, copied],
+    [tokens, copied, failed],
   );
 
   // The label is recomputed on each render rather than ticked: the footer
@@ -90,7 +78,8 @@ export function AssistantFooter({ text, at, tokens }: AssistantFooterProps) {
       <Pressable
         accessibilityRole="button"
         accessibilityLabel={copied ? "Reply copied" : "Copy reply"}
-        onPress={handleCopy}
+        onPress={copy}
+        hitSlop={6}
         style={styles.copyButton}
       >
         <Glyph
@@ -98,7 +87,7 @@ export function AssistantFooter({ text, at, tokens }: AssistantFooterProps) {
           size={12}
           color={copied ? tokens.success : tokens.foregroundMuted}
         />
-        <Text style={styles.copyLabel}>{copied ? "Copied" : "Copy"}</Text>
+        <Text accessibilityLiveRegion="polite" style={styles.copyLabel}>{failed ? "Copy failed" : copied ? "Copied" : "Copy"}</Text>
       </Pressable>
       <Text style={styles.time}>{time}</Text>
     </View>
