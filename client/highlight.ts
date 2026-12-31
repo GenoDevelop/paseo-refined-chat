@@ -1,6 +1,8 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useRpc } from "@getpaseo/plugin/client";
 import { highlightRpc, type HighlightLine, type HighlightToken } from "../shared/highlight-rpc";
+
+import { HighlightCache } from "../shared/highlight-cache";
 
 export type { HighlightLine, HighlightToken };
 
@@ -15,84 +17,14 @@ export interface HighlightRequest {
 export interface HighlightResponse {
   lines: HighlightLine[] | null;
   diffLines: HighlightLine[] | null;
-  [Symbol.iterator]?(): Iterator<HighlightLine[] | null>;
 }
 
-function makeResponse(
-  lines: HighlightLine[] | null,
-  diffLines: HighlightLine[] | null = null,
-): HighlightResponse {
-  return {
-    lines,
-    diffLines,
-    *[Symbol.iterator]() {
-      yield lines;
-      yield diffLines;
-    },
-  };
-}
+const EMPTY_RESPONSE: HighlightResponse = { lines: null, diffLines: null };
+const cache = new HighlightCache<HighlightResponse>();
+const inFlight = new Map<string, Promise<HighlightResponse>>();
 
-const EMPTY_RESPONSE: HighlightResponse = makeResponse(null, null);
-
-/**
- * Grammars live on the daemon, so every block pays one round trip. The cache
- * makes that trip once per distinct block: ten mounts of the same snippet in a
- * transcript share one answer, and a remount reads it back without a flash of
- * unhighlighted text.
- */
-const CACHE_LIMIT = 200;
-
-/** A null entry marks a key the daemon could not answer, so it is not retried. */
-const cache = new Map<string, HighlightResponse | null>();
-const inFlight = new Map<string, Promise<void>>();
-
-/**
- * Hints the daemon answers unhighlighted on purpose. The author asked for plain
- * text, so an unhighlighted answer to one of these is the right answer and the
- * component must not colour it with the tokeniser instead.
- */
-const PLAIN_HINTS: Record<string, true> = { plaintext: true, text: true, txt: true };
-
-function isPlainHint(language: string | undefined): boolean {
-  return language !== undefined && PLAIN_HINTS[language.trim().toLowerCase()] === true;
-}
-
-/**
- * 32-bit FNV-1a hash to produce compact cache keys without large string allocations.
- */
-function fnv1a(str: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < str.length; i++) {
-    hash ^= str.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16);
-}
-
-/**
- * The theme picks the colours and the language picks the grammar, so both
- * belong in the key beside the code itself. `\u0000` cannot occur in a language
- * id or in a path, which keeps the parts from running together.
- */
-function cacheKey(request: HighlightRequest): string {
-  return [
-    request.dark ? "dark" : "light",
-    request.language ?? "",
-    request.filename ?? "",
-    fnv1a(request.code),
-    request.diffBodyCode ? fnv1a(request.diffBodyCode) : "",
-  ].join("\u0000");
-}
-
-function remember(key: string, response: HighlightResponse | null): void {
-  cache.set(key, response);
-  // Insertion order is the eviction order, so the oldest key is the first one.
-  while (cache.size > CACHE_LIMIT) {
-    const oldest = cache.keys().next().value;
-    if (oldest === undefined) break;
-    cache.delete(oldest);
-  }
-}
+/** Consecutive streamed edits use the local renderer until the text settles. */
+const STREAM_SETTLE_MS = 90;
 
 /**
  * A daemon without this handler, or one older than this contract, answers with
@@ -128,90 +60,78 @@ function parseLines(rawLines: unknown): HighlightLine[] | null {
  * A daemon without this handler, or one older than this contract, answers with
  * something else entirely. Reject that answer rather than render from it.
  */
-function readResponse(answer: unknown, allowPlain: boolean): HighlightResponse | null {
-  if (typeof answer !== "object" || answer === null || !("lines" in answer)) return null;
-
-  // A null language means the daemon sent the text back unhighlighted: no
-  // grammar matched, or a size guard tripped on a huge or minified block. The
-  // tokeniser in the component still colours that text, so treat that as no
-  // answer and keep the fallback. A plain-text hint is the exception: plain is
-  // what was asked for. Either way the key is cached, so nothing is retried.
-  const language: unknown = "language" in answer ? answer.language : undefined;
-  if (language !== null && typeof language !== "string") return null;
-  if (language === null && !allowPlain) return null;
+function readResponse(answer: unknown): HighlightResponse {
+  if (
+    typeof answer !== "object" || answer === null || !("lines" in answer) ||
+    !("language" in answer) || typeof answer.language !== "string"
+  ) return EMPTY_RESPONSE;
 
   const lines = parseLines(answer.lines);
-  if (lines === null) return null;
+  if (lines === null) return EMPTY_RESPONSE;
 
   let diffLines: HighlightLine[] | null = null;
   if ("diffLines" in answer && answer.diffLines !== undefined && answer.diffLines !== null) {
     diffLines = parseLines(answer.diffLines);
   }
 
-  return makeResponse(lines, diffLines);
+  return { lines, diffLines };
 }
 
-type HighlightCall = (input: {
-  code: string;
-  language?: string;
-  filename?: string;
-  dark: boolean;
-  diffBodyCode?: string;
-}) => Promise<unknown>;
+type HighlightCall = (input: HighlightRequest) => Promise<unknown>;
 
-/**
- * One call per key. A second mount of the same block joins the promise already
- * in flight instead of asking the daemon to tokenise the same text again.
- */
-function fetchLines(key: string, call: HighlightCall, request: HighlightRequest): Promise<void> {
+/** Concurrent mounts of one block share both the transfer and parsing. */
+function fetchLines(key: string, call: HighlightCall, request: HighlightRequest): Promise<HighlightResponse> {
+  const cached = cache.get(key);
+  if (cached) return Promise.resolve(cached);
   const pending = inFlight.get(key);
   if (pending) return pending;
 
-  const started = call({
-    code: request.code,
-    language: request.language,
-    filename: request.filename,
-    dark: request.dark,
-    diffBodyCode: request.diffBodyCode ? request.diffBodyCode : undefined,
-  })
+  const started = call(request)
     .then((answer) => {
-      remember(key, readResponse(answer, isPlainHint(request.language)));
+      const result = readResponse(answer);
+      cache.set(key, result);
+      return result;
     })
-    .catch(() => {
-      remember(key, null);
-    })
-    .finally(() => {
-      inFlight.delete(key);
-    });
+    // A disconnected daemon can recover. A later mount should get another try.
+    .catch(() => EMPTY_RESPONSE)
+    .finally(() => { inFlight.delete(key); });
 
   inFlight.set(key, started);
   return started;
 }
 
-/**
- * The daemon's tokens for this block, or null while none are available. Null is
- * the caller's cue to keep drawing its own fallback: it covers the first paint,
- * a language the daemon cannot highlight, and a call that failed.
- */
-export function useHighlightedLines(request: HighlightRequest): HighlightResponse {
+/** A null request is plain text or a block above the daemon's size limits. */
+export function useHighlightedLines(request: HighlightRequest | null): HighlightResponse {
   const call: HighlightCall = useRpc(highlightRpc);
-  const { code, language, filename, dark, diffBodyCode } = request;
-  const key = code.length > 0 ? cacheKey(request) : null;
-  // Reading the cache during render, not in an effect, is what removes the
-  // unhighlighted frame on a block that was tokenised once already.
-  const cached = key !== null ? (cache.get(key) ?? null) : null;
-  const [, bumpRevision] = useState(0);
+  const { code, language, filename, dark, diffBodyCode } = request ?? {};
+  const key = useMemo(() => {
+    if (!code) return null;
+    // The length separates the two variable-length sources, even with NULs.
+    return JSON.stringify([dark, language, filename, code.length]) + code + (diffBodyCode ?? "");
+  }, [code, language, filename, dark, diffBodyCode]);
+  const [loaded, setLoaded] = useState<{ key: string; result: HighlightResponse }>();
+  const firstRender = useRef(true);
 
   useEffect(() => {
-    if (key === null || cache.has(key)) return;
+    const immediate = firstRender.current;
+    firstRender.current = false;
+    if (!key || !code || dark === undefined || loaded?.key === key) return;
     let mounted = true;
-    void fetchLines(key, call, { code, language, filename, dark, diffBodyCode }).then(() => {
-      if (mounted) bumpRevision((revision) => revision + 1);
-    });
+    const load = () => {
+      void fetchLines(key, call, { code, language, filename, dark, diffBodyCode }).then((result) => {
+        if (mounted) setLoaded({ key, result });
+      });
+    };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (immediate || cache.has(key) || inFlight.has(key)) load();
+    else timer = setTimeout(load, STREAM_SETTLE_MS);
     return () => {
       mounted = false;
+      clearTimeout(timer);
     };
-  }, [key, call, code, language, filename, dark, diffBodyCode]);
+  }, [key, call, code, language, filename, dark, diffBodyCode, loaded?.key]);
 
-  return cached ?? EMPTY_RESPONSE;
+  if (!key) return EMPTY_RESPONSE;
+  // Read synchronously on remount and keep a mounted row's answer across cache eviction.
+  return (loaded?.key === key ? loaded.result : cache.get(key)) ?? EMPTY_RESPONSE;
 }

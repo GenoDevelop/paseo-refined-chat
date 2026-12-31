@@ -1,15 +1,15 @@
+import { formatDuration } from "./duration";
 import React, { useState, useMemo } from "react";
 import { View, Text, Pressable, StyleSheet } from "react-native";
 import { Glyph } from "./glyph";
 import { frosted } from "./frosted";
 import { surfaceProps } from "./view-props";
 import { glowing } from "./glow";
-import { Rotate } from "./motion";
+import { cardFrame, Disclosure, headerFeedback, headerRow, toolCaption } from "./tool-ui";
 import { radius } from "./theme-tokens";
 import type { ExtendedThemeTokens } from "./theme-tokens";
 import { ProviderLogo } from "./provider-logo";
 import { SyntaxHighlightBlock } from "./syntax-highlight";
-import { selectableSurface } from "./selection";
 import { selectionSurface } from "./selection-actions";
 import type {
   PaseoToolKind,
@@ -24,6 +24,8 @@ interface PaseoToolCalloutProps {
   data: PaseoToolData;
   tokens: ExtendedThemeTokens;
   defaultExpanded?: boolean;
+  /** The parent tool header already names the call and shows its duration. */
+  embedded?: boolean;
   /** Lines of a long prompt shown before the rest folds; 0 shows all. */
   codeMaxLines?: number;
 }
@@ -32,6 +34,7 @@ export function PaseoToolCallout({
   data,
   tokens,
   defaultExpanded = true,
+  embedded = false,
   codeMaxLines = 0,
 }: PaseoToolCalloutProps) {
   const [expanded, setExpanded] = useState(defaultExpanded);
@@ -39,31 +42,17 @@ export function PaseoToolCallout({
   const styles = useMemo(
     () =>
       StyleSheet.create({
-        container: {
-          marginVertical: 8,
-          borderRadius: radius.card,
-          backgroundColor: tokens.surfaceGlass,
-          borderWidth: 1,
-          borderColor: tokens.border,
-          overflow: "hidden",
-          ...tokens.boxShadow,
-          ...selectableSurface,
-        },
-        header: {
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "space-between",
-          paddingHorizontal: 12,
-          paddingVertical: 8,
-          backgroundColor: tokens.surface2,
-        },
+        container: { ...cardFrame(tokens), marginVertical: 0 },
         headerLeft: {
           flexDirection: "row",
           alignItems: "center",
           gap: 8,
           flex: 1,
+          minWidth: 0,
         },
         toolPill: {
+          flexShrink: 1,
+          minWidth: 0,
           fontSize: tokens.fs(11),
           fontFamily: tokens.fontUi,
           fontWeight: "700",
@@ -84,14 +73,11 @@ export function PaseoToolCallout({
           flexDirection: "row",
           alignItems: "center",
           gap: 8,
+          flexShrink: 1,
         },
-        durationBadge: {
-          fontSize: tokens.fs(11),
-          fontFamily: tokens.fontUi,
-          color: tokens.foregroundSubtle,
-        },
+        durationBadge: toolCaption(tokens),
         body: {
-          padding: 12,
+          padding: 8,
           backgroundColor: tokens.surface0,
           borderTopWidth: 1,
           borderTopColor: tokens.borderSubtle,
@@ -106,12 +92,26 @@ export function PaseoToolCallout({
       {...surfaceProps(frosted, glowing(tokens.isDark), selectionSurface)}
       style={styles.container}
     >
-      <Pressable onPress={() => setExpanded((p) => !p)} style={styles.header}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        aria-expanded={expanded}
+        onPress={() => setExpanded((p) => !p)}
+        style={(state) => [
+          headerRow,
+          { backgroundColor: tokens.surface1 },
+          headerFeedback(tokens, state),
+        ]}
+      >
         <View style={styles.headerLeft}>
-          <Glyph name="Paseo" size={13} color={tokens.accent} />
-          <Text selectable style={styles.toolPill}>
-            {data.tool}
-          </Text>
+          {!embedded && (
+            <>
+              <Glyph name="Paseo" size={13} color={tokens.accent} />
+              <Text selectable numberOfLines={1} style={styles.toolPill}>
+                {data.tool}
+              </Text>
+            </>
+          )}
           {data.createAgent && <ProviderLogo provider={data.createAgent.provider} size={14} />}
           {data.models && <ProviderLogo provider={data.models.provider} size={14} />}
           {data.activity && <ProviderLogo provider={data.activity.provider} size={14} />}
@@ -124,14 +124,12 @@ export function PaseoToolCallout({
         </View>
 
         <View style={styles.headerRight}>
-          {data.durationMs ? (
+          {!embedded && data.durationMs ? (
             <Text selectable style={styles.durationBadge}>
-              {data.durationMs}ms
+              {formatDuration(data.durationMs)}
             </Text>
           ) : null}
-          <Rotate active={expanded}>
-            <Glyph name="ChevronDown" size={16} color={tokens.foregroundMuted} />
-          </Rotate>
+          <Disclosure expanded={expanded} tokens={tokens} />
         </View>
       </Pressable>
 
@@ -175,12 +173,14 @@ function CreateAgentView({
           gap: 6,
         }}
       >
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, maxWidth: "100%" }}>
           <ProviderLogo provider={data.provider} size={16} showLabel />
           {data.model && (
             <Text
               selectable
+              numberOfLines={1}
               style={{
+                flexShrink: 1,
                 fontSize: tokens.fs(11),
                 fontFamily: tokens.fontUi,
                 color: tokens.foregroundMuted,
@@ -196,7 +196,9 @@ function CreateAgentView({
           {data.modeId && (
             <Text
               selectable
+              numberOfLines={1}
               style={{
+                flexShrink: 1,
                 fontSize: tokens.fs(10),
                 fontWeight: "600",
                 textTransform: "uppercase",
@@ -212,30 +214,35 @@ function CreateAgentView({
           )}
         </View>
 
-        <View
-          style={{
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 4,
-            paddingHorizontal: 8,
-            paddingVertical: 3,
-            borderRadius: radius.block,
-            backgroundColor: tokens.successBg,
-          }}
-        >
-          <Glyph name="CheckCircle" size={11} color={tokens.success} />
-          <Text
-            selectable
+        {data.status === "created" && (
+          <View
             style={{
-              fontSize: tokens.fs(11),
-              fontFamily: tokens.fontUi,
-              color: tokens.success,
-              fontWeight: "600",
+              flexDirection: "row",
+              alignItems: "center",
+              maxWidth: "100%",
+              gap: 4,
+              paddingHorizontal: 8,
+              paddingVertical: 3,
+              borderRadius: radius.block,
+              backgroundColor: tokens.successBg,
             }}
           >
-            {data.agentId ? `${data.agentId.slice(0, 12)}…` : "running"}
-          </Text>
-        </View>
+            <Glyph name="CheckCircle" size={11} color={tokens.success} />
+            <Text
+              selectable
+              numberOfLines={1}
+              style={{
+                flexShrink: 1,
+                fontSize: tokens.fs(11),
+                fontFamily: tokens.fontUi,
+                color: tokens.success,
+                fontWeight: "600",
+              }}
+            >
+              {data.agentId ? `${data.agentId.slice(0, 12)}…` : "Created"}
+            </Text>
+          </View>
+        )}
       </View>
 
       <View style={{ gap: 4 }}>

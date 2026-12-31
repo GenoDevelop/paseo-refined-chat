@@ -1,14 +1,14 @@
 import { getEnhancerPreferences } from "../preferences";
 import { domFontStack, uiFontFamily } from "./theme-tokens";
-import { revealMatching } from "../fold";
+import { queryPattern, revealMatching } from "../fold";
+import { chatFor, isVisible, visibleChats } from "./chat-pane";
 
 const STYLE_ELEMENT_ID = "refined-chat-find-style";
 const BAR_ID = "refined-chat-find";
 const MATCHES = "refined-chat-find";
 const CURRENT = "refined-chat-find-current";
-const CHAT = '[data-testid="agent-chat-scroll"]';
 const IGNORED =
-  'button, [role="button"], [aria-hidden="true"], input, textarea, svg, script, style';
+  'button:not([data-bcfind]), [role="button"]:not([data-bcfind]), [aria-hidden="true"], input, textarea, svg, script, style';
 const BLOCK = "div, p, li, td, th, pre, h1, h2, h3, h4, h5, h6";
 
 const FIND_RULES = `::highlight(${MATCHES}) {
@@ -20,6 +20,7 @@ const FIND_RULES = `::highlight(${MATCHES}) {
 }
 #${BAR_ID} {
   position: fixed;
+  box-sizing: border-box;
   z-index: 2147483000;
   display: flex;
   align-items: center;
@@ -35,13 +36,17 @@ const FIND_RULES = `::highlight(${MATCHES}) {
 }
 #${BAR_ID} input {
   width: 180px;
+  min-width: 0;
   padding: 3px 6px;
   border: 1px solid rgb(127 127 127 / 0.45);
   border-radius: 5px;
   background: transparent;
   color: inherit;
   font: inherit;
-  outline: none;
+}
+#${BAR_ID} :focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 1px;
 }
 #${BAR_ID} span {
   min-width: 64px;
@@ -50,8 +55,8 @@ const FIND_RULES = `::highlight(${MATCHES}) {
   font-variant-numeric: tabular-nums;
 }
 #${BAR_ID} button {
-  width: 24px;
-  height: 24px;
+  flex: 0 0 28px;
+  height: 28px;
   border: 0;
   border-radius: 5px;
   background: transparent;
@@ -62,32 +67,6 @@ const FIND_RULES = `::highlight(${MATCHES}) {
 #${BAR_ID} button:hover {
   background: rgb(127 127 127 / 0.2);
 }`;
-
-/** Retained panels stay mounted while hidden; only a rendered chat counts. */
-function isVisible(element: Element): boolean {
-  return element.getClientRects().length > 0;
-}
-
-function visibleChats(root: ParentNode): HTMLElement[] {
-  return Array.from(root.querySelectorAll<HTMLElement>(CHAT)).filter(isVisible);
-}
-
-/**
- * The chat that owns `node`. The composer sits beside the scroll area, not
- * inside it, so the walk climbs until an ancestor holds exactly one visible
- * chat. An ancestor holding several means `node` is outside any one pane.
- */
-function chatFor(node: EventTarget | null): HTMLElement | null {
-  let element: Element | null = node instanceof Node ? node.parentElement : null;
-  if (node instanceof Element) element = node;
-  for (; element; element = element.parentElement) {
-    if (element.matches(CHAT)) return isVisible(element) ? (element as HTMLElement) : null;
-    const chats = visibleChats(element);
-    if (chats.length === 1) return chats[0] ?? null;
-    if (chats.length > 1) return null;
-  }
-  return null;
-}
 
 /**
  * Readable text over `background`. The chat container's own `color` is the
@@ -115,18 +94,14 @@ function backgroundOf(element: Element | null): string {
  * or code span inside one paragraph still matches.
  */
 function findMatches(chat: HTMLElement, query: string): Range[] {
-  const words = query.trim().split(/\s+/).filter(Boolean);
-  if (words.length === 0) return [];
-  const pattern = new RegExp(
-    words.map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("\\s+"),
-    "giu",
-  );
+  const pattern = queryPattern(query, true);
+  if (!pattern) return [];
 
   const groups = new Map<Element, Text[]>();
   const walker = document.createTreeWalker(chat, NodeFilter.SHOW_TEXT);
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
     const parent = node.parentElement;
-    if (!(node instanceof Text) || !parent || !node.data.trim()) continue;
+    if (!(node instanceof Text) || !parent || !node.data) continue;
     if (parent.closest(IGNORED) || !isVisible(parent)) continue;
     const block = parent.closest(BLOCK) ?? chat;
     const texts = groups.get(block) ?? [];
@@ -142,11 +117,14 @@ function findMatches(chat: HTMLElement, query: string): Range[] {
       points.push({ node, start: text.length, end: text.length + node.data.length });
       text += node.data;
     }
+    // Matches never overlap. Walk the spans once even on a long tokenised line.
+    let cursor = 0;
     for (const match of text.matchAll(pattern)) {
       const endOffset = match.index + match[0].length;
-      const start = points.find((point) => point.start <= match.index && point.end > match.index);
-      const end = points.find((point) => point.start < endOffset && point.end >= endOffset);
-      if (!start || !end) continue;
+      while (points[cursor]!.end <= match.index) cursor++;
+      const start = points[cursor]!;
+      while (points[cursor]!.end < endOffset) cursor++;
+      const end = points[cursor]!;
       const range = document.createRange();
       range.setStart(start.node, match.index - start.start);
       range.setEnd(end.node, endOffset - end.start);
@@ -182,7 +160,9 @@ export function installChatFind(): () => void {
   let ranges: Range[] = [];
   let current = -1;
   let lastTarget: EventTarget | null = null;
-  let restores: (() => void)[] = [];
+  let frame = 0;
+  let fresh = false;
+  let movement = 0;
 
   const bar = document.createElement("div");
   bar.id = BAR_ID;
@@ -220,13 +200,16 @@ export function installChatFind(): () => void {
     const rect = chat.getBoundingClientRect();
     bar.style.top = `${Math.max(rect.top + 8, 8)}px`;
     bar.style.right = `${Math.max(window.innerWidth - rect.right + 16, 8)}px`;
+    bar.style.maxWidth = `${Math.max(0, rect.width - 24)}px`;
     const background = backgroundOf(chat);
     bar.style.background = background;
     bar.style.color = foregroundFor(background);
   }
 
   function show() {
-    CSS.highlights.set(MATCHES, new Highlight(...ranges));
+    const highlights = new Highlight();
+    for (const range of ranges) highlights.add(range);
+    CSS.highlights.set(MATCHES, highlights);
     const active = ranges[current];
     if (active) CSS.highlights.set(CURRENT, new Highlight(active));
     else CSS.highlights.delete(CURRENT);
@@ -236,70 +219,56 @@ export function installChatFind(): () => void {
     active?.startContainer.parentElement?.scrollIntoView({ block: "center" });
   }
 
-  /**
-   * Opens the folded blocks that hold the phrase, since a folded line is not on
-   * the page for the search to read. True when something opened, in which case
-   * the caller must wait for the page to render the new lines before reading it.
-   */
-  function revealFolded(): boolean {
-    const opened = revealMatching(input.value);
-    restores.push(...opened);
-    return opened.length > 0;
-  }
-
-  function afterRender(run: () => void) {
-    requestAnimationFrame(() => requestAnimationFrame(run));
+  // Coalesce rapid typing, cancel stale reads and let newly revealed rows mount.
+  function schedule() {
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(() => {
+      if (!chat?.isConnected || !isVisible(chat)) return close();
+      if (revealMatching(chat, input.value)) {
+        frame = requestAnimationFrame(() => { frame = requestAnimationFrame(scan); });
+      } else scan();
+    });
   }
 
   function search() {
-    if (!chat?.isConnected) return close();
-    if (revealFolded()) afterRender(runSearch);
-    else runSearch();
-  }
-
-  function runSearch() {
-    if (!chat?.isConnected) return close();
-    ranges = findMatches(chat, input.value);
-    // Start from the first match at or below the top of what is on screen.
-    const top = chat.getBoundingClientRect().top;
-    const first = ranges.findIndex((range) => range.getBoundingClientRect().bottom >= top);
-    current = ranges.length ? Math.max(first, 0) : -1;
-    show();
+    fresh = true;
+    movement = 0;
+    schedule();
   }
 
   function step(direction: 1 | -1) {
-    if (!chat?.isConnected) return close();
-    if (revealFolded()) afterRender(() => runStep(direction));
-    else runStep(direction);
+    movement += direction;
+    schedule();
   }
 
-  function runStep(direction: 1 | -1) {
-    if (!chat?.isConnected) return close();
-    // Rows mount, unmount and stream while the bar is open, so re-read the page
-    // and continue from the same occurrence when it is still there.
-    const previous = ranges[current];
+  function scan() {
+    frame = 0;
+    if (!chat?.isConnected || !isVisible(chat)) return close();
+    const previous = fresh ? undefined : ranges[current];
     ranges = findMatches(chat, input.value);
-    if (!ranges.length) {
-      current = -1;
-      return show();
+    if (fresh) {
+      const top = chat.getBoundingClientRect().top;
+      current = Math.max(0, ranges.findIndex(range => range.getBoundingClientRect().bottom >= top));
+    } else if (previous) {
+      // Rows may mount or stream between steps. Keep the same occurrence if possible.
+      const kept = ranges.findIndex(range =>
+        range.startContainer === previous.startContainer && range.startOffset === previous.startOffset,
+      );
+      current = kept >= 0 ? kept : Math.min(current, ranges.length - 1);
     }
-    const kept = previous
-      ? ranges.findIndex(
-          (range) =>
-            range.startContainer === previous.startContainer &&
-            range.startOffset === previous.startOffset,
-        )
-      : -1;
-    const base = kept >= 0 ? kept : Math.min(current, ranges.length - 1);
-    current = (base + direction + ranges.length) % ranges.length;
+    const count = ranges.length;
+    if (current < 0 && movement < 0) current = 0;
+    current = count ? ((current + movement) % count + count) % count : -1;
+    fresh = false;
+    movement = 0;
     show();
   }
 
   function close() {
-    // Blocks the search opened go back to folded, so closing the bar leaves the
-    // page as it was.
-    for (const restore of restores) restore();
-    restores = [];
+    cancelAnimationFrame(frame);
+    frame = 0;
+    revealMatching(null, "");
+    count.textContent = "";
     bar.hidden = true;
     chat = null;
     ranges = [];
@@ -313,6 +282,13 @@ export function installChatFind(): () => void {
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
+    if (event.key === "Escape" && chat && event.target instanceof Node &&
+        (bar.contains(event.target) || chat.contains(event.target))) {
+      close();
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      return;
+    }
     if (event.key.toLowerCase() !== "f" || !(event.ctrlKey || event.metaKey)) return;
     if (event.altKey || event.shiftKey) return;
     // With both message replacements off, Paseo draws every prompt and reply and its own
@@ -328,6 +304,7 @@ export function installChatFind(): () => void {
     if (!target) return;
     event.preventDefault();
     event.stopImmediatePropagation();
+    if (chat && target !== chat) close();
     chat = target;
     bar.style.fontFamily = domFontStack(uiFontFamily(getEnhancerPreferences().uiFont));
     bar.hidden = false;

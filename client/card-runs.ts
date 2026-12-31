@@ -12,10 +12,9 @@ import type { CollapseKind } from "./tool-collapse";
  * reply, a prompt, a notice). The host projects history in list order and
  * timestamps follow it, so ordering by time rebuilds the list.
  *
- * Hiding goes through the timeline transformers: a card whose id is in the
- * hidden set is projected to no row at all, so it leaves no row spacing behind.
- * The host keeps what a transformer returned for each item, so after the set
- * changes the transformers are registered again (see `onHiddenChange`).
+ * Tools have unique call IDs, so the transformer can remove hidden tool rows
+ * and their spacing. Only the renderer knows the agent and timestamp of a
+ * thought. Hide it there to keep matching text in other conversations visible.
  *
  * Whether a run is hidden is all this does to its cards. Whether a card is open
  * is the card's own state (see `card-state`), and the two do not touch.
@@ -39,8 +38,6 @@ interface Member {
   card: boolean;
   kind?: RunKind;
   status: CardStatus;
-  /** The row this item draws, once it is in the page; the order on screen is its order. */
-  el: Node | null;
 }
 
 /** A run that was closed: its first card stays and draws the bar alone. */
@@ -120,11 +117,11 @@ export function toolCardId(callId: string | undefined): string | undefined {
   return callId ? `tool:${callId}` : undefined;
 }
 
-/** Identity of a reasoning trace for the transformers: a hash of its text. */
-export function reasoningCardId(text: string): string {
+/** History can repeat a thought verbatim, even in a different conversation. */
+export function reasoningCardId(agentId: string, at: number, text: string): string {
   let hash = 5381;
   for (let i = 0; i < text.length; i += 1) hash = ((hash << 5) + hash + text.charCodeAt(i)) | 0;
-  return `reasoning:${hash >>> 0}:${text.length}`;
+  return `reasoning:${agentId}:${at}:${hash >>> 0}:${text.length}`;
 }
 
 /**
@@ -140,7 +137,7 @@ export function itemKey(kind: string, text: string, at: number): string {
   return `${kind}:${hash >>> 0}:${at}`;
 }
 
-/** True when a bar has hidden the card; the transformers project it to nothing. */
+/** True when a bar has hidden the card. */
 export function isCardHidden(id: string): boolean {
   return hidden.has(id);
 }
@@ -179,6 +176,11 @@ function remove(agentId: string, key: string): void {
   const index = list ? list.findIndex((entry) => entry.key === key) : -1;
   if (!list || index === -1) return;
   list.splice(index, 1);
+  views.delete(`${agentId}::${key}`);
+  if (!list.length) {
+    byAgent.delete(agentId);
+    orderedCache.delete(agentId);
+  }
   publish();
 }
 
@@ -211,12 +213,6 @@ function rekey(from: string, to: string): void {
   if (closedRun) publish();
 }
 
-/** The page element of the item that reported `key`, once it has been drawn. */
-function findRow(key: string): Node | null {
-  if (typeof document === "undefined") return null;
-  return document.querySelector(`[data-prow="${key.replace(/["\\]/g, "\\$&")}"]`);
-}
-
 /**
  * Reports one timeline item to the run store for as long as it is drawn. A
  * card passes `info`; an item that only ends a run passes none.
@@ -237,7 +233,7 @@ export function useRunMember(
     if (!enabled) return;
     if (previousKey.current !== key) rekey(previousKey.current, key);
     previousKey.current = key;
-    add(agentId, { key, id, at, card, kind, status, el: findRow(key) });
+    add(agentId, { key, id, at, card, kind, status });
     return () => remove(agentId, key);
     // The kind and status change while a call runs. They are not dependencies:
     // adding the card again would move it among ties; the effect below updates it.
@@ -371,6 +367,25 @@ const PHRASES: Record<RunKind, [one: string, many: string]> = {
 };
 const PHRASE_ORDER: RunKind[] = ["shell", "read", "edit", "write", "ask", "plan", "other", "thinking"];
 
+const KIND_LABELS: Record<RunKind, string> = {
+  shell: "command",
+  read: "read",
+  edit: "edit",
+  write: "write",
+  ask: "question",
+  plan: "plan",
+  other: "other tool",
+  thinking: "thought",
+};
+
+/** Brief counts for the single-line bar. The full sentence stays available to screen readers. */
+export function compactKinds(counts: KindCounts): string {
+  return PHRASE_ORDER.flatMap((kind) => {
+    const n = counts[kind] ?? 0;
+    return n > 0 ? [`${n} ${KIND_LABELS[kind]}${n === 1 ? "" : "s"}`] : [];
+  }).join(" · ");
+}
+
 /** "Ran 3 commands, read 2 files, 1 thought": what the cards of a run did. */
 export function describeKinds(counts: KindCounts, total: number): string {
   const parts = PHRASE_ORDER.flatMap((kind) => {
@@ -391,6 +406,7 @@ export interface RunView {
   closed: boolean;
   /** What the cards did, in words. */
   summary: string;
+  kinds: KindCounts;
   /** Some card of the run is still going. */
   running: boolean;
   /** How many cards ended in failure. */
@@ -415,6 +431,7 @@ function computeView(agentId: string, key: string): RunView | null {
       leads: true,
       count: closedRun.count,
       closed: true,
+      kinds: closedRun.kinds,
       summary: describeKinds(closedRun.kinds, closedRun.count),
       running:
         hiddenStates.includes("running") || drawn.some((member) => member.status === "running"),
@@ -432,6 +449,7 @@ function computeView(agentId: string, key: string): RunView | null {
       leads: true,
       count: reopened.count,
       closed: false,
+      kinds: reopened.kinds,
       summary: describeKinds(reopened.kinds, reopened.count),
       running: members.some((member) => member.status === "running"),
       failed: members.filter((member) => member.status === "failed").length,
@@ -441,16 +459,18 @@ function computeView(agentId: string, key: string): RunView | null {
     };
   }
   if (!members || members.length < MIN_RUN) return null;
+  const kinds = countKinds(members);
   return {
     leads: members[0]!.key === key,
     count: members.length,
     closed: false,
-    summary: describeKinds(countKinds(members), members.length),
+    kinds,
+    summary: describeKinds(kinds, members.length),
     running: members.some((member) => member.status === "running"),
     failed: members.filter((member) => member.status === "failed").length,
     hide: members
       .slice(1)
-      .filter(settled)
+      .filter(member => settled(member) && member.id !== members[0]?.id)
       .flatMap((member) => (member.id ? [member.id] : [])),
     extra: [],
     members,
@@ -490,18 +510,26 @@ function viewOf(agentId: string, key: string): RunView | null {
   const id = `${agentId}::${key}`;
   const known = views.get(id);
   if (known && known.sig === sig) return known.view;
-  views.set(id, { sig, view: next });
+  if (!next) views.delete(id);
+  else views.set(id, { sig, view: next });
   return next;
 }
 
-export function useRunView(agentId: string, key: string): RunView | null {
+const ignoreRuns = () => () => {};
+
+export function useCardHidden(id: string, enabled: boolean): boolean {
+  const snapshot = () => enabled && isCardHidden(id);
+  return useSyncExternalStore(enabled ? subscribe : ignoreRuns, snapshot, snapshot);
+}
+
+export function useRunView(agentId: string, key: string, enabled = true): RunView | null {
   // A card is drawn again only when its own view changed, not on every move of
   // the store: with thousands of cards, a redraw of all of them per change is
   // the freeze.
   return useSyncExternalStore(
-    subscribe,
-    () => viewOf(agentId, key),
-    () => viewOf(agentId, key),
+    enabled ? subscribe : ignoreRuns,
+    () => enabled ? viewOf(agentId, key) : null,
+    () => enabled ? viewOf(agentId, key) : null,
   );
 }
 
@@ -527,16 +555,7 @@ function notifyHidden(now = false): void {
   if (!hiddenTimer) hiddenTimer = setTimeout(tell, 80);
 }
 
-/**
- * Runs that closed while this run was only partly mounted (history mounts in no
- * fixed order, and scrolling up mounts older cards last) and are now drawn
- * inside it.
- */
-/**
- * A reasoning trace that is still streaming changes its text, and so its id, with
- * every update: hiding it would hide one id and show the next. It joins a run
- * once it is done.
- */
+/** A streamed trace changes its text and can join a closed run when it settles. */
 function settled(member: Member): boolean {
   return !(member.kind === "thinking" && member.status === "running");
 }
@@ -602,7 +621,12 @@ function hideable(members: Member[], idle: boolean): Member[] {
 }
 
 function closeWith(key: string, view: RunView, auto: boolean, idle = false): void {
-  const rest = absorb(hideable(view.members.slice(1), idle));
+  // Never hide the first card, which owns the reopen control.
+  const cards = hideable(view.members.slice(1), idle).filter(
+    member => member.id && member.id !== view.members[0]?.id,
+  );
+  if (!cards.length) return;
+  const rest = absorb(cards);
   closedRuns.set(key, {
     count: rest.count + 1,
     ids: rest.ids,
@@ -657,7 +681,7 @@ function takeIn(key: string, view: RunView, idle: boolean): void {
   // A card just hidden stays drawn until the host projects the list again, and
   // the view recomputes meanwhile: count each card once. A card the transformers
   // cannot tell apart cannot be hidden, so it is not part of the run either.
-  const more = absorb(hideable(view.extra, idle).filter((member) => member.id && !hidden.has(member.id)));
+  const more = absorb(hideable(view.extra, idle).filter((member) => member.id && member.id !== closedRun.leaderId && !hidden.has(member.id)));
   if (more.ids.length === 0) return;
   closedRuns.set(key, {
     count: closedRun.count + more.count,

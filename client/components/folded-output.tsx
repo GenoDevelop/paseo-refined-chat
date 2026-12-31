@@ -29,11 +29,11 @@ export function FoldedOutput({ text, limit, tokens, textStyle, render, onPath }:
   const trimmed = text.replace(/\s+$/, "");
   const lines = useMemo(() => trimmed.split("\n"), [trimmed]);
   const plan = useMemo(() => planFold(lines.length, limit, "headTail"), [lines.length, limit]);
-  const { folded, open, setOpen } = useFold(trimmed, plan);
+  const { folded, open, setOpen, foldRef } = useFold(trimmed, plan);
 
   if (!plan || !folded) {
     return (
-      <View>
+      <View ref={foldRef}>
         <Text selectable {...selectionCodeText} style={textStyle}>
           {draw(text)}
         </Text>
@@ -45,7 +45,7 @@ export function FoldedOutput({ text, limit, tokens, textStyle, render, onPath }:
   }
 
   return (
-    <View>
+    <View ref={foldRef}>
       <Text selectable {...selectionCodeText} style={textStyle}>
         {draw(lines.slice(0, plan.head).join("\n"))}
       </Text>

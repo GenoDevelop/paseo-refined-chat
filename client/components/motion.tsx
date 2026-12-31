@@ -1,3 +1,4 @@
+import { useReducedMotion } from "./reduced-motion";
 import React, { useEffect, useRef, type ReactNode } from "react";
 import { Animated, Easing, Platform, View } from "react-native";
 
@@ -18,10 +19,12 @@ interface RotateProps {
  * one tells the reader the state changed but not which way it went; rotating
  * the same mark shows the direction, which is the whole point of the control.
  */
-export function Rotate({ children, active, degrees = 180, durationMs = 180 }: RotateProps) {
+export function Rotate({ children, active, degrees = 180, durationMs = 150 }: RotateProps) {
+  const reduced = useReducedMotion();
   const progress = useRef(new Animated.Value(active ? 1 : 0)).current;
 
   useEffect(() => {
+    if (reduced) { progress.setValue(active ? 1 : 0); return; }
     const animation = Animated.timing(progress, {
       toValue: active ? 1 : 0,
       duration: durationMs,
@@ -32,7 +35,7 @@ export function Rotate({ children, active, degrees = 180, durationMs = 180 }: Ro
     return () => {
       animation.stop();
     };
-  }, [active, durationMs, progress]);
+  }, [reduced, active, durationMs, progress]);
 
   const rotate = progress.interpolate({
     inputRange: [0, 1],
@@ -58,12 +61,14 @@ interface PopProps {
  * reacting. A single pop reads as acknowledgement; a loop would read as a
  * pending state.
  */
-export function Pop({ children, trigger, depth = 1.35, durationMs = 260 }: PopProps) {
+export function Pop({ children, trigger, depth = 1.18, durationMs = 200 }: PopProps) {
+  const reduced = useReducedMotion();
   const scale = useRef(new Animated.Value(1)).current;
   const previous = useRef(trigger);
 
   useEffect(() => {
     // Skip the first render: nothing has happened yet to acknowledge.
+    if (reduced) { previous.current = trigger; scale.setValue(1); return; }
     if (previous.current === trigger) return;
     previous.current = trigger;
     if (!trigger) {
@@ -77,10 +82,10 @@ export function Pop({ children, trigger, depth = 1.35, durationMs = 260 }: PopPr
         easing: Easing.out(Easing.quad),
         useNativeDriver,
       }),
-      Animated.spring(scale, {
+      Animated.timing(scale, {
         toValue: 1,
-        friction: 4,
-        tension: 180,
+        duration: durationMs * 0.65,
+        easing: Easing.out(Easing.quad),
         useNativeDriver,
       }),
     ]);
@@ -88,7 +93,7 @@ export function Pop({ children, trigger, depth = 1.35, durationMs = 260 }: PopPr
     return () => {
       animation.stop();
     };
-  }, [trigger, depth, durationMs, scale]);
+  }, [trigger, depth, durationMs, scale, reduced]);
 
   return <Animated.View style={{ transform: [{ scale }] }}>{children}</Animated.View>;
 }
@@ -111,10 +116,11 @@ interface GlowProps {
  * positioned and therefore never affects the row's height.
  */
 export function Glow({ children, color, size, active = true, durationMs = 1800 }: GlowProps) {
+  const reduced = useReducedMotion();
   const pulse = useRef(new Animated.Value(0)).current;
 
   useEffect(() => {
-    if (!active) {
+    if (!active || reduced) {
       pulse.setValue(0);
       return;
     }
@@ -138,7 +144,7 @@ export function Glow({ children, color, size, active = true, durationMs = 1800 }
     return () => {
       loop.stop();
     };
-  }, [active, durationMs, pulse]);
+  }, [reduced, active, durationMs, pulse]);
 
   const opacity = pulse.interpolate({
     inputRange: [0, 1],
@@ -151,7 +157,7 @@ export function Glow({ children, color, size, active = true, durationMs = 1800 }
 
   return (
     <View style={{ alignItems: "center", justifyContent: "center" }}>
-      {active ? (
+      {active && !reduced ? (
         <Animated.View
           style={{
             position: "absolute",

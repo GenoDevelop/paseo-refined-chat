@@ -1,8 +1,10 @@
-import { sandboxFilePath } from "../../sandbox-path";
+import { isArchivePath, sandboxFilePath } from "../../sandbox-path";
+import { markerText, type CodexMarker } from "./codex-marker";
+import { MarkerCard } from "./marker-card";
 import { ColorPreview, ColorText } from "./color-preview";
 import { IOSSelectableProse, selectableProseMarkdown, isSelectableProseBlock } from "../ios-selectable-prose";
-import React, { createContext, useContext, useMemo, useState } from "react";
-import { View, Text, Pressable, ScrollView, Platform, StyleSheet } from "react-native";
+import React, { createContext, memo, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { Alert, View, Text, Pressable, ScrollView, Platform, StyleSheet } from "react-native";
 import type { TextStyle, ViewStyle } from "react-native";
 import { Glyph } from "../glyph";
 import { radius, withAlpha, type ExtendedThemeTokens } from "../theme-tokens";
@@ -11,11 +13,11 @@ import { selectionSurface } from "../selection-actions";
 import { SyntaxHighlightBlock } from "../syntax-highlight";
 import { openLink } from "../open-link";
 import { pathKind, type PathKind } from "./file-path";
-import { linkProps, pathLinkProps, plainLinkProps } from "./link-style";
+import { labelMisleads, linkProps, pathLinkProps, plainLinkProps, webLinkKeys } from "./link-style";
 import { headingSlugs, parseFileLink } from "../../file-link";
-import { parseMarkdown, type MdAlign, type MdBlock, type MdInline, type MdListItem } from "./parse";
+import { inlineToText as inlineText, parseMarkdownStream, type MarkdownSnapshot, type MdAlign, type MdBlock, type MdInline, type MdListItem } from "./parse";
 import { ReplyImage, THUMB_HEIGHT, THUMB_WIDTH } from "../reply-image";
-import { useImageFile } from "../../image-file";
+import { isImagePath, useImageFile } from "../../image-file";
 import { useEnhancerPreferences } from "../../preferences";
 import { useRemoteImageInfo } from "../../remote-image-info";
 
@@ -74,21 +76,21 @@ const VARIANT_METRICS: Record<MarkdownVariant, VariantMetrics> = {
   // headings buy scanability with vertical space, so a section can be found
   // without reading it.
   document: {
-    bodySize: 13.5,
-    bodyLineHeight: 22.5,
+    bodySize: 14,
+    bodyLineHeight: 22,
     mono: false,
-    blockGap: 13,
-    headingSizes: [23, 18.5, 15.5, 13],
-    headingGap: 9,
+    blockGap: 12,
+    headingSizes: [22, 18, 16, 13],
+    headingGap: 8,
     headingRule: true,
     headingHash: false,
     markerWidth: 20,
-    itemGap: 6,
+    itemGap: 4,
     indentStep: 18,
-    tableGap: 18,
+    tableGap: 12,
     columnMin: 60,
     columnMax: 320,
-    glyphSize: 13,
+    glyphSize: 14,
     codeCompact: false,
     codeLineNumbers: false,
   },
@@ -207,6 +209,7 @@ interface MarkdownStyles {
   strike: TextStyle;
   /** Null when highlighting is off, so a mark is drawn back as typed. */
   mark: TextStyle | null;
+  reference: TextStyle;
   codeSpan: TextStyle;
   link: TextStyle;
 }
@@ -263,29 +266,27 @@ export function MarkdownView({
   anchor,
   onLinePosition,
 }: MarkdownViewProps) {
-  const { blocks, starts, slugs } = useMemo(() => {
-    const opened: number[] = [];
-    const parsed = parseMarkdown(text, opened);
-    // One slug per block; only a heading has one.
-    const titles = parsed.flatMap((block) =>
-      block.kind === "heading" ? [inlineText(block.spans)] : [],
-    );
-    const named = headingSlugs(titles);
-    let next = 0;
-    return {
-      blocks: parsed,
-      starts: opened,
-      slugs: parsed.map((block) => (block.kind === "heading" ? named[next++]! : null)),
-    };
-  }, [text]);
+  // Only committed snapshots are reused. Aborted renders cannot advance
+  // another render's cursor or change its blocks.
+  const previous = useRef<MarkdownSnapshot | undefined>(undefined);
+  const parsed = useMemo(() => parseMarkdownStream(text, previous.current), [text]);
+  useEffect(() => { previous.current = parsed; }, [parsed]);
+  const { blocks, starts } = parsed;
   // An anchor names a heading; otherwise the last block that opened on or
   // before the line holds it.
-  let marked = -1;
-  if (anchor !== undefined) {
-    marked = slugs.indexOf(anchor);
-  } else if (line !== undefined) {
-    for (let at = 0; at < starts.length && starts[at]! <= line - 1; at++) marked = at;
-  }
+  const marked = useMemo(() => {
+    if (anchor !== undefined) {
+      const headings = blocks.flatMap((block, index) =>
+        block.kind === "heading" ? [{ index, title: inlineText(block.spans) }] : [],
+      );
+      const at = headingSlugs(headings.map(heading => heading.title)).indexOf(anchor);
+      return headings[at]?.index ?? -1;
+    }
+    if (line !== undefined) {
+      for (let at = starts.length - 1; at >= 0; at--) if (starts[at]! < line) return at;
+    }
+    return -1;
+  }, [blocks, starts, anchor, line]);
   const metrics = useMemo(
     () => scaleMetrics(VARIANT_METRICS[variant], tokens.scales.reply, tokens.replySpacing),
     [variant, tokens],
@@ -310,20 +311,24 @@ export function MarkdownView({
     </View>
   );
 
-  // Pictures that follow one another sit in one row that wraps, not one under
-  // the other: a reply with several screenshots reads as a strip, not a column.
-  const sourceLines = useMemo(() => text.replace(/\r\n?/g, "\n").split("\n"), [text]);
+  // Only the native iOS prose view needs the source of each group.
+  const sourceLines = useMemo(() => {
+    if (Platform.OS !== "ios") return null;
+    const lines = parsed.text.replace(/\r\n?/g, "\n").split("\n");
+    for (const end of parsed.sectionEnds) lines[end] = "";
+    return lines;
+  }, [parsed]);
   const rendered: React.ReactNode[] = [];
   for (let index = 0; index < blocks.length; index++) {
     const block = blocks[index]!;
-    if (Platform.OS === "ios" && isSelectableProseBlock(block) && marked !== index) {
+    if (sourceLines && isSelectableProseBlock(block) && marked !== index) {
       const fallback: React.ReactNode[] = [];
       let end = index;
       while (end < blocks.length && end !== marked && isSelectableProseBlock(blocks[end]!)) {
         const next = blocks[end]!;
         fallback.push(next.kind === "paragraph"
           ? <Text key={`p${end}`} selectable style={styles.paragraph}>{renderInline(next.spans, styles, `p${end}`)}</Text>
-          : renderBlock(next, `p${end}`, end === 0, context));
+          : <MarkdownBlock key={`p${end}`} block={next} index={end} context={context} />);
         end++;
       }
       const markdown = sourceLines.slice(starts[index], starts[end] ?? sourceLines.length).join("\n").trimEnd();
@@ -346,10 +351,11 @@ export function MarkdownView({
       continue;
     }
     if (block.kind !== "image") {
-      const node = renderBlock(block, `b${index}`, index === 0, context);
+      const node = <MarkdownBlock key={`b${index}`} block={block} index={index} context={context} />;
       rendered.push(index === marked ? markBlock(node, index) : node);
       continue;
     }
+    // Consecutive pictures share a wrapping row.
     const run: Extract<MdBlock, { kind: "image" }>[] = [];
     let end = index;
     for (let next = blocks[end]; next?.kind === "image"; next = blocks[end]) {
@@ -411,18 +417,14 @@ function MarkdownImage({
   tokens: ExtendedThemeTokens;
 }) {
   const { loadRemoteImages } = useEnhancerPreferences();
-  const [approved, setApproved] = useState(false);
+  const [approvedSrc, setApproved] = useState<string>();
+  const approved = approvedSrc === src;
   const [hostHover, setHostHover] = useState(false);
   const inline = /^data:image\//i.test(src);
   const remote = /^https?:/i.test(src);
-  const path = inline || remote ? undefined : fileUrlToPath(src);
   const base = useContext(ImageBaseContext);
-  // A relative path in a file means "beside this file", not "beside the agent".
-  const rooted = path !== undefined && /^([a-zA-Z]:[\\/]|[\\/]|~[\\/])/.test(path);
-  const local = useImageFile(
-    path !== undefined && base !== null && !rooted ? `${base}/${path}` : path,
-    null,
-  );
+  const path = inline || remote ? undefined : localImagePath(src, base);
+  const local = useImageFile(path, null);
   const loadable = remote && (loadRemoteImages || approved);
   const remoteInfo = useRemoteImageInfo(loadable ? src : undefined);
 
@@ -437,7 +439,7 @@ function MarkdownImage({
       <View
         style={{
           width: THUMB_WIDTH,
-          height: THUMB_HEIGHT,
+          minHeight: THUMB_HEIGHT,
           maxWidth: "100%",
           alignItems: "center",
           justifyContent: "center",
@@ -469,7 +471,7 @@ function MarkdownImage({
           <Text
             style={{
               fontFamily: tokens.fontUi,
-              fontSize: tokens.fs(10),
+              fontSize: tokens.fs(11),
               color: tokens.foregroundSubtle,
             }}
           >
@@ -483,8 +485,9 @@ function MarkdownImage({
           >
             <Text
               selectable
-              numberOfLines={1}
+              numberOfLines={touchClient() ? undefined : 1}
               style={{
+                ...BREAK_ANYWHERE,
                 textAlign: "center",
                 fontFamily: tokens.fontUi,
                 fontSize: tokens.fs(11),
@@ -492,9 +495,9 @@ function MarkdownImage({
                 color: tokens.foreground,
               }}
             >
-              {shownHost(hostOf(src))}
+              {touchClient() ? hostOf(src) : shownHost(hostOf(src))}
             </Text>
-            {hostHover && shownHost(hostOf(src)) !== hostOf(src) ? (
+            {!touchClient() && hostHover && shownHost(hostOf(src)) !== hostOf(src) ? (
               // The whole name, since the tile can only hold its end.
               <View
                 pointerEvents="none"
@@ -538,8 +541,10 @@ function MarkdownImage({
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`Load the image from ${hostOf(src)}`}
-          onPress={() => setApproved(true)}
+          onPress={() => setApproved(src)}
           style={{
+            minHeight: touchClient() ? 42 : undefined,
+            justifyContent: "center",
             paddingHorizontal: 12,
             paddingVertical: 4,
             borderRadius: radius.block,
@@ -554,13 +559,18 @@ function MarkdownImage({
     );
   }
 
+  const name = path ? (path.split(/[/\\]/).pop() ?? path) : hostOf(src);
+  const caption = described ?? name;
+  // ReplyImage reserves null for an actual read in progress. An invalid
+  // local reference never starts a read, so it needs a terminal state.
   const file = inline
     ? { dataUri: src, width: null, height: null, bytes: null, error: null }
     : remote
       ? { dataUri: src, ...remoteInfo, error: null }
-      : local;
-  const name = path ? (path.split(/[/\\]/).pop() ?? path) : hostOf(src);
-  return <ReplyImage file={file} caption={described ?? name} tokens={tokens} />;
+      : path
+        ? local
+        : { dataUri: null, width: null, height: null, bytes: null, error: "Image unavailable · " + caption };
+  return <ReplyImage file={file} caption={caption} tokens={tokens} />;
 }
 
 /** A long name wraps at its hyphens and dots first, and anywhere only if it must. */
@@ -590,10 +600,21 @@ function hostOf(src: string): string {
   }
 }
 
+/** Normalize URL schemes before the image extension check strips path selectors. */
+function localImagePath(src: string, base: string | null): string | undefined {
+  const path = /^sandbox:/i.test(src) ? sandboxFilePath(src) : fileUrlToPath(src);
+  if (!path || /^[\\/]{2}|[\u0000-\u001f\u007f]/.test(path)) return;
+  if (/^[a-z][\w+.-]*:/i.test(path) && !/^[a-z]:[\\/]/i.test(path)) return;
+  // A relative path in a file resolves beside that file.
+  const rooted = /^([a-zA-Z]:[\\/]|[\\/]|~[\\/])/.test(path);
+  const resolved = base !== null && !rooted ? base + "/" + path : path;
+  return isImagePath(resolved) ? resolved : undefined;
+}
+
 /** `file:///C:/a%20b.png` → `C:/a b.png`, `file:///tmp/x.png` → `/tmp/x.png`. */
 function fileUrlToPath(src: string): string {
   if (!/^file:/i.test(src)) return src;
-  const raw = src.replace(/^file:\/\/(?:localhost)?/i, "");
+  const raw = src.replace(/^file:(?:\/\/(?:localhost)?(?=\/|[a-z]:[\\/]))?/i, "");
   let path = raw;
   try {
     path = decodeURIComponent(raw);
@@ -603,19 +624,21 @@ function fileUrlToPath(src: string): string {
   return /^\/[a-zA-Z]:/.test(path) ? path.slice(1) : path;
 }
 
-function renderBlock(
-  block: MdBlock,
-  key: string,
-  first: boolean,
-  context: RenderContext,
-): React.ReactNode {
+// A stream keeps completed blocks by reference. In particular, a table or
+// code block above the current paragraph should not redraw on each token.
+const MarkdownBlock = memo(function MarkdownBlock({ block, index, context }: {
+  block: MdBlock;
+  index: number;
+  context: RenderContext;
+}) {
+  const key = `b${index}`;
   const { styles, tokens, metrics } = context;
 
   switch (block.kind) {
     case "heading": {
       const headingStyle = styles[HEADING_KEYS[block.level - 1] ?? "h4"];
       return (
-        <View key={key} style={first ? styles.headingBlockFirst : styles.headingBlock}>
+        <View key={key} style={index === 0 ? styles.headingBlockFirst : styles.headingBlock}>
           <Text selectable style={headingStyle}>
             {metrics.headingHash ? (
               <Text style={styles.headingHash}>{HASH_LABELS[block.level - 1] ?? "# "}</Text>
@@ -628,6 +651,17 @@ function renderBlock(
     }
 
     case "paragraph": {
+      // Only a paragraph of references gets cards. In prose, lists, headings
+      // and table cells they stay part of the surrounding selectable text.
+      if (block.spans.some(span => span.kind === "marker") &&
+          block.spans.every(span => span.kind === "marker" || (span.kind === "text" && !span.text.trim()))) {
+        return (
+          <View style={{ gap: 6 }}>
+            {block.spans.map((span, i) => span.kind === "marker" ?
+              <Marker key={i} marker={span} styles={styles} tokens={tokens} /> : null)}
+          </View>
+        );
+      }
       const original = <Text key={key} selectable style={styles.paragraph}>{renderInline(block.spans, styles, key)}</Text>;
       if (Platform.OS !== "ios") return original;
       const markdown = selectableProseMarkdown(block.spans);
@@ -694,7 +728,7 @@ function renderBlock(
         </Text>
       );
   }
-}
+});
 
 function renderItem(
   item: MdListItem,
@@ -810,13 +844,6 @@ function renderTable(block: MdTableBlock, key: string, context: RenderContext): 
   );
 }
 
-/** The plain words of a run of inline spans, which is what a link's label reads as. */
-function inlineText(spans: MdInline[]): string {
-  return spans
-    .map((span) => ("text" in span ? span.text : inlineText(span.spans)))
-    .join("");
-}
-
 /**
  * Shows a path in the file manager. Absent where the host cannot reveal one,
  * which leaves every inline code span as plain text.
@@ -849,10 +876,63 @@ function CodeSpan({ text, style, prefix = "", suppressColors = false }: { text: 
       selectable
       accessibilityRole="link"
       onPress={() => reveal(target, kind)}
+      {...webLinkKeys}
       style={style}
-      {...pathLinkProps(kind, pathOpens === "panel")}
+      {...pathLinkProps(kind, pathOpens === "panel" && !isArchivePath(target))}
     >
       {text}
+    </Text>
+  );
+}
+
+function touchClient() {
+  return Platform.OS !== "web" || (typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches);
+}
+
+/** Hover warnings have no equivalent on touch screens. Confirm before following a disguised link. */
+function followLink(href: string, label: string) {
+  if (!touchClient() || !labelMisleads(label, href)) return openLink(href);
+  const title = "The link points to a different site";
+  const detail = label + " → " + href;
+  if (Platform.OS === "web") {
+    if (window.confirm(title + "\n\n" + detail)) openLink(href);
+    return;
+  }
+  Alert.alert(title, detail, [
+    { text: "Cancel", style: "cancel" },
+    { text: "Open", onPress: () => openLink(href) },
+  ], { cancelable: true });
+}
+
+function Marker({ marker, styles, tokens }: {
+  marker: CodexMarker;
+  styles: MarkdownStyles;
+  tokens?: ExtendedThemeTokens;
+}) {
+  const reveal = useContext(RevealPathContext);
+  const { pathOpens } = useEnhancerPreferences();
+  const { target, title, body } = marker;
+  const onPress = target?.kind === "web" ? () => followLink(target.href, title)
+    : target && reveal ? () => reveal(target.href, target.kind) : undefined;
+  if (tokens) return (
+    <MarkerCard marker={marker} tokens={tokens} paragraph={styles.paragraph} onPress={onPress} />
+  );
+
+  const props = !target || !onPress ? {} : target.kind === "web"
+    ? Platform.OS === "web" ? linkProps(target.href, title) : {}
+    : pathLinkProps(target.kind, pathOpens === "panel" && !isArchivePath(target.href), target.href);
+  return (
+    <Text selectable>
+      <Text
+        selectable
+        accessibilityRole={onPress ? "link" : undefined}
+        accessibilityLabel={target ? title + " · " + target.href : undefined}
+        onPress={onPress}
+        style={[styles.reference, onPress && styles.link]}
+        {...(onPress && webLinkKeys)}
+        {...props}
+      >{title}</Text>
+      {body ? " — " + body : null}
     </Text>
   );
 }
@@ -870,6 +950,8 @@ function renderInline(
     const before = preceding;
     preceding += inlineText([span]);
     switch (span.kind) {
+      case "marker":
+        return <Marker key={key} marker={span} styles={styles} />;
       case "text":
         return suppressColors ? span.text : <ColorText key={key} text={span.text} prefix={before} />;
       case "codeSpan":
@@ -941,15 +1023,17 @@ function MarkdownLink({
       // No `href`: React Native Web would render a real anchor and the
       // click would navigate the app window itself. The press handler
       // routes through the host's opener instead.
-      onPress={() => (link !== null ? openFile?.(href) : kind ? reveal?.(path, kind) : openLink(href))}
+      onPress={() => (link !== null ? openFile?.(href) : kind ? reveal?.(path, kind) : followLink(href, inlineText(spans)))}
+      accessibilityHint={kind || link !== null ? undefined : href}
       style={styles.link}
+      {...webLinkKeys}
       {...(link !== null
         ? // A link to a place in the same file has no file to name, so no icon.
           link.path === null
           ? plainLinkProps()
           : pathLinkProps("file", true)
         : kind
-          ? pathLinkProps(kind, pathOpens === "panel")
+          ? pathLinkProps(kind, pathOpens === "panel" && !isArchivePath(path))
           : Platform.OS === "web"
           ? linkProps(href, inlineText(spans))
           : null)}
@@ -971,10 +1055,8 @@ function orderedColumnWidth(items: MdListItem[], metrics: VariantMetrics): numbe
     const length = `${item.index}.`.length;
     if (length > longest) longest = length;
   }
-  const ratio = metrics.mono ? CHAR_RATIO_MONO : CHAR_RATIO_UI;
-  // The ratio is an average advance, so a marker of wide digits needs the spare
-  // point on top of it.
-  const marker = Math.ceil(longest * metrics.bodySize * ratio) + 2;
+  // Tabular digits are wider than an average letter in the UI face.
+  const marker = Math.ceil(longest * metrics.bodySize * CHAR_RATIO_MONO) + 2;
   return Math.max(metrics.markerWidth, marker + MARKER_GAP);
 }
 
@@ -987,6 +1069,9 @@ function inlineWidth(spans: MdInline[], size: number, ratio: number): number {
   let width = 0;
   for (const span of spans) {
     switch (span.kind) {
+      case "marker":
+        width += (markerText(span).length * ratio + 1.6) * size;
+        break;
       case "text":
         width += span.text.length * size * ratio;
         break;
@@ -1016,7 +1101,10 @@ function columnWidths(block: MdTableBlock, metrics: VariantMetrics): number[] {
       const width = inlineWidth(cell, cellSize, ratio);
       if (width > longest) longest = width;
     }
-    const estimate = Math.ceil(longest) + TABLE_CELL_PADDING * 2 + 2;
+    // Leave one extra glyph for proportional fonts so a wider letter does
+    // not push the last character of a short label onto a line of its own.
+    const slack = metrics.mono ? 2 : cellSize * CHAR_RATIO_UI + 2;
+    const estimate = Math.ceil(longest + slack) + TABLE_CELL_PADDING * 2;
     widths.push(Math.min(metrics.columnMax, Math.max(metrics.columnMin, estimate)));
   }
 
@@ -1075,7 +1163,7 @@ function buildStyles(
       fontSize: size4,
       lineHeight: size4 * 1.4 * tokens.replySpacing,
       fontWeight: "600",
-      letterSpacing: 0.7,
+      letterSpacing: 0.4,
       textTransform: "uppercase",
       color: tokens.foregroundMuted,
     },
@@ -1089,12 +1177,14 @@ function buildStyles(
       backgroundColor: tokens.borderSubtle,
     },
     paragraph: {
+      ...BREAK_ANYWHERE,
       fontFamily: bodyFont,
       fontSize: metrics.bodySize,
       lineHeight: metrics.bodyLineHeight,
       color: tokens.foreground,
     },
     plain: {
+      ...BREAK_ANYWHERE,
       fontFamily: tokens.fontMono,
       fontSize: metrics.bodySize - 0.5,
       lineHeight: metrics.bodyLineHeight,
@@ -1114,6 +1204,8 @@ function buildStyles(
     markerBullet: {
       width: metrics.markerWidth,
       flexShrink: 0,
+      textAlign: "center",
+      paddingRight: metrics.markerWidth - metrics.glyphSize,
       fontFamily: bodyFont,
       fontSize: metrics.bodySize,
       lineHeight: metrics.bodyLineHeight,
@@ -1134,19 +1226,24 @@ function buildStyles(
     checkboxCell: {
       width: metrics.markerWidth,
       flexShrink: 0,
-      // Centres the box on the first line of the item, not on the whole item.
-      paddingTop: Math.max(0, (metrics.bodyLineHeight - metrics.glyphSize) / 2),
+      // Share the bullet's column and align with the first line after wrapping.
+      height: metrics.bodyLineHeight,
+      justifyContent: "center",
       ...unselectable,
     },
     itemText: {
+      ...BREAK_ANYWHERE,
       flex: 1,
+      minWidth: 0,
       fontFamily: bodyFont,
       fontSize: metrics.bodySize,
       lineHeight: metrics.bodyLineHeight,
       color: tokens.foreground,
     },
     itemTextDone: {
+      ...BREAK_ANYWHERE,
       flex: 1,
+      minWidth: 0,
       fontFamily: bodyFont,
       fontSize: metrics.bodySize,
       lineHeight: metrics.bodyLineHeight,
@@ -1157,9 +1254,10 @@ function buildStyles(
       borderLeftWidth: 2,
       borderLeftColor: withAlpha(tokens.foregroundMuted, 0.5),
       paddingLeft: 10,
-      gap: 5,
+      gap: metrics.blockGap / 2,
     },
     quoteText: {
+      ...BREAK_ANYWHERE,
       fontFamily: bodyFont,
       fontSize: metrics.bodySize,
       lineHeight: metrics.bodyLineHeight,
@@ -1167,7 +1265,7 @@ function buildStyles(
       color: tokens.foregroundMuted,
     },
     codeBlock: {
-      marginVertical: 1,
+      minWidth: 0,
     },
     rule: {
       height: 1,
@@ -1194,14 +1292,16 @@ function buildStyles(
       paddingVertical: 2,
     },
     tableHeaderCell: {
+      ...BREAK_ANYWHERE,
       fontFamily: bodyFont,
       fontSize: metrics.bodySize - 1,
       lineHeight: metrics.bodyLineHeight - 2,
       paddingHorizontal: TABLE_CELL_PADDING,
-      fontWeight: "700",
+      fontWeight: "600",
       color: tokens.foreground,
     },
     tableCell: {
+      ...BREAK_ANYWHERE,
       fontFamily: bodyFont,
       fontSize: metrics.bodySize - 1,
       lineHeight: metrics.bodyLineHeight - 2,
@@ -1228,6 +1328,12 @@ function buildStyles(
       backgroundColor: tokens.markBackground,
       borderRadius: radius.chip,
       color: tokens.foreground,
+    },
+    reference: {
+      backgroundColor: tokens.surface2,
+      borderRadius: radius.chip,
+      fontWeight: "500",
+      paddingHorizontal: CODE_CHIP_PADDING,
     },
     codeSpan: {
       fontFamily: tokens.fontMono,

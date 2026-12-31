@@ -7,10 +7,11 @@ const ts = require("typescript");
 function loadClient() {
   const cache = new Map();
   const cleanups = [];
+  let notifications = 0;
   const mocks = {
     react: {
       useEffect: effect => { const cleanup = effect(); if (cleanup) cleanups.push(cleanup); },
-      useSyncExternalStore: () => {},
+      useSyncExternalStore: (subscribe, read) => { cleanups.push(subscribe(() => notifications++)); return read(); },
     },
     "@getpaseo/plugin/client": { usePaseo: () => ({ agents: { ref: () => ({
       subscribe: () => () => {}, refresh: async () => null,
@@ -31,7 +32,8 @@ function loadClient() {
     return module.exports;
   }
   return { ...load(path.resolve(__dirname, "../client/codex-ask.ts")),
-    cleanup: () => cleanups.reverse().forEach(cleanup => cleanup()) };
+    notifications: () => notifications,
+    cleanup: () => cleanups.splice(0).reverse().forEach(cleanup => cleanup()) };
 }
 
 const request = call => ({
@@ -133,4 +135,48 @@ test("Unknown or non-Codex projections cannot hide user answers", () => {
   assert.equal(client.useIsCodexAskReply("agent-a", message), false);
   client.noteCodexAskProjection("call-a", "request_user_input_async", { type: "plain_text", text: "Colour?\nGreen, blue, Purple" });
   assert.equal(client.useIsCodexAskReply("agent-a", message), false);
+});
+
+
+test("Mounting a question card cannot repeatedly invalidate the host timeline", async () => {
+  const client = loadClient();
+  const source = fs.readFileSync('index.client.tsx', 'utf8');
+  const listenerName = /const removeAskListener = (\w+)\(refreshUserTransformer\)/.exec(source)[1];
+  let invalidations = 0;
+  const stop = client[listenerName](() => invalidations++);
+  for (let replay = 0; replay < 5; replay++) {
+    client.useCodexAsk('mount-test', 'call-test', 1000, 'Question?\nGreen, Purple');
+    client.cleanup();
+  }
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(invalidations, 0, 'Mount/unmount bookkeeping must not re-register timeline transformers');
+  stop();
+});
+
+
+test("A verified answer invalidates projection once; duplicate notifications and card remounts do not", () => {
+  const client = loadClient();
+  let invalidations = 0;
+  const stop = client.onCodexReplyVisibilityChange(() => invalidations++);
+  const transcript = 'Colour?\nPurple', message = 'Answers to your questions:\n\n' + transcript;
+  client.captureCodexQuestions('agent-a', [request('call-a')]);
+  client.noteCodexAskProjection('call-a', 'request_user_input_async', { type: 'plain_text', text: transcript });
+  assert.equal(invalidations, 0);
+  for (let replay = 0; replay < 5; replay++) {
+    client.noteCodexAskReply('agent-a', 'message-a', message);
+    client.useCodexAsk('agent-a', 'call-a', 1000, transcript);
+    client.cleanup();
+  }
+  assert.equal(invalidations, 1);
+  assert.equal(client.isHiddenCodexReply('message-a', message), true);
+  stop();
+});
+
+
+test("Ordinary tool cards do not subscribe to unrelated question updates", () => {
+  const client = loadClient();
+  for (let card = 0; card < 1000; card++) client.useCodexAsk('big-agent', 'shell-' + card, card, undefined);
+  client.captureCodexQuestions('big-agent', [request('question')]);
+  assert.equal(client.notifications(), 0, 'One question must not redraw a thousand shell cards');
+  client.cleanup();
 });

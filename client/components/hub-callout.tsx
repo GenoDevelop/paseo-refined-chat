@@ -1,3 +1,4 @@
+import { formatDuration } from "./duration";
 import React, { useMemo, useState } from "react";
 import { Image, View, Text, Pressable, StyleSheet } from "react-native";
 import type { ImageStyle, TextStyle, ViewStyle } from "react-native";
@@ -84,26 +85,6 @@ interface HubViewProps<T> {
 }
 
 /* ---------------------------------------------------------------- formatting */
-
-/**
- * A gap in human units — `820ms`, `1.4s`, `2m 5s`, `1h 3m`. A raw millisecond
- * count in a row forces the reader to divide, so nothing prints one.
- */
-function formatDuration(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) return "";
-  if (ms < 1000) return `${Math.round(ms)}ms`;
-
-  const seconds = ms / 1000;
-  if (seconds < 60) return `${seconds.toFixed(1)}s`;
-
-  const minutes = Math.floor(seconds / 60);
-  const restSeconds = Math.round(seconds - minutes * 60);
-  if (minutes < 60) return restSeconds > 0 ? `${minutes}m ${restSeconds}s` : `${minutes}m`;
-
-  const hours = Math.floor(minutes / 60);
-  const restMinutes = minutes - hours * 60;
-  return restMinutes > 0 ? `${hours}h ${restMinutes}m` : `${hours}h`;
-}
 
 /** An epoch-millisecond stamp as an age. A wall clock says less than the gap. */
 function formatAge(ts: number): string {

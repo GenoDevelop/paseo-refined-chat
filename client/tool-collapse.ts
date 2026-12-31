@@ -46,13 +46,27 @@ export function cardLineCount(data: ToolCalloutData): number {
       + question.options.reduce((lines, option) => lines + countLines(option.label) + countLines(option.description), 0)
       + question.answers.reduce((lines, answer) => lines + countLines(answer), 0), 0);
   }
-  return (
-    countLines(data.shell?.stdout) +
-    countLines(data.shell?.stderr) +
-    countLines(data.output) +
-    countLines(data.code) +
-    countLines(data.diff)
-  );
+  // Providers often put the same string in content and output. Follow the
+  // actual body of each card, including the fallback used for shell output.
+  switch (data.tool) {
+    case "read":
+    case "write":
+      return countLines(data.code ?? data.output);
+    case "edit":
+      return countLines(data.diff || data.code || data.output);
+    case "shell":
+    case "bash":
+    case "git":
+      return countLines(data.shell?.stdout || data.output) + countLines(data.shell?.stderr);
+    case "plan":
+      return countLines(data.plan?.text ?? data.output);
+    case "eval":
+      if (data.cells?.length) {
+        return data.cells.reduce((sum, cell) => sum + countLines(cell.code) + countLines(cell.output), 0);
+      }
+      break;
+  }
+  return countLines(data.output) + (data.code === data.output ? 0 : countLines(data.code)) + countLines(data.diff);
 }
 
 /** What decides whether a finished card folds. Absent means folding is off. */

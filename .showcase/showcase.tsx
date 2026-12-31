@@ -88,11 +88,11 @@ const git: ToolCalloutData = {
 const read: ToolCalloutData = {
   id: "read",
   tool: "read",
-  title: "Read theme-tokens.ts",
+  title: "theme-tokens.ts",
   status: "completed",
   durationMs: 41,
   filePath: "client/components/theme-tokens.ts",
-  lineRange: "150-166",
+  startLine: 150,
   language: "typescript",
   code: `export function buildThemeTokens(
   colors: PluginSurfaceColors,
@@ -107,7 +107,7 @@ const read: ToolCalloutData = {
 const readImage: ToolCalloutData = {
   id: "read-image",
   tool: "read",
-  title: "Read hero.png",
+  title: "hero.png",
   status: "completed",
   durationMs: 28,
   filePath: "images/hero.png",
@@ -217,7 +217,7 @@ const githubCalls: ToolCalloutData[] = [
 const edit: ToolCalloutData = {
   id: "edit",
   tool: "edit",
-  title: "Edit user-message.tsx",
+  title: "user-message.tsx",
   status: "completed",
   durationMs: 66,
   filePath: "client/components/user-message.tsx",

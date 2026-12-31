@@ -11,6 +11,8 @@ interface CardState {
   touched: boolean;
 }
 
+// Limit retained history, keeping the most recently updated cards.
+const MAX_SAVED = 4096;
 const saved = new Map<string, CardState>();
 const pendingReveals = new Set<string>();
 const revealListeners = new Map<string, Set<() => void>>();
@@ -42,5 +44,11 @@ export function savedCardState(key: string | undefined): CardState | undefined {
 }
 
 export function saveCardState(key: string | undefined, state: CardState): void {
-  if (key) saved.set(key, state);
+  if (!key) return;
+  saved.delete(key);
+  saved.set(key, state);
+  if (saved.size > MAX_SAVED) {
+    const oldest = saved.keys().next().value;
+    if (oldest !== undefined) saved.delete(oldest);
+  }
 }

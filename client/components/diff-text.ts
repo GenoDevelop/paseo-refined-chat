@@ -121,27 +121,49 @@ export function buildUnifiedDiffText(oldText: string, newText: string): string {
   return out.join("\n");
 }
 
-/**
- * Added and removed line counts of a unified diff. Lines before the first hunk
- * header are file headers (`--- a/x`, `+++ b/x`), not changes, so they are
- * skipped; a diff with no hunk header at all is counted as it stands.
- */
+const HUNK = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
+export type DiffKind = "meta" | "context" | "add" | "remove";
+
+/** A source line can itself start with `-- ` or `++ `. Within a hunk
+ * the old/new line counts disambiguate it from a new file header. */
+export function diffKinds(lines: string[]): DiffKind[] {
+  let remaining = 0;
+  return lines.map(line => {
+    const header = HUNK.exec(line);
+    if (header) {
+      remaining = Number(header[2] ?? 1) + Number(header[4] ?? 1);
+      return "meta";
+    }
+    if (line.startsWith("diff --git ")) remaining = 0;
+    if (remaining === 0 && /^(?:---|\+\+\+)(?:\s|$)/.test(line)) return "meta";
+    if (line.startsWith(" ")) {
+      remaining = Math.max(0, remaining - 2);
+      return "context";
+    }
+    if (!line.startsWith("+") && !line.startsWith("-")) return "meta";
+    remaining = Math.max(0, remaining - 1);
+    return line.startsWith("+") ? "add" : "remove";
+  });
+}
+
+/** File headers and metadata never contribute to a change count. */
 export function countDiffLines(diff: string): { added: number; removed: number } {
-  const lines = diff.split("\n");
-  const hasHunk = lines.some((line) => line.startsWith("@@"));
-  let inHunk = !hasHunk;
   let added = 0;
   let removed = 0;
-  for (const line of lines) {
-    if (line.startsWith("@@")) {
-      inHunk = true;
-      continue;
-    }
-    if (!inHunk) continue;
-    if (line.startsWith("+")) added++;
-    else if (line.startsWith("-")) removed++;
+  for (const kind of diffKinds(diff.split("\n"))) {
+    if (kind === "add") added++;
+    else if (kind === "remove") removed++;
   }
   return { added, removed };
+}
+
+/** Git reports zero changed lines for binary files and pure renames. */
+export function gitChangeSummary(output: string) {
+  const stat = /(\d+ files?) changed(?:, (\d+) insertions?\(\+\))?(?:, (\d+) deletions?\(-\))?/.exec(output);
+  if (!stat) return undefined;
+  const added = Number(stat[2] ?? 0);
+  const removed = Number(stat[3] ?? 0);
+  return added || removed ? { added, removed } : stat[1];
 }
 
 /** The old-file and new-file line a diff row sits on; either may be absent. */
@@ -156,23 +178,23 @@ export interface DiffRowNumbers {
  * added row only the new file's. File headers, hunk headers and `\ No newline`
  * notes carry none.
  */
-export function diffLineNumbers(lines: string[]): DiffRowNumbers[] {
-  const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+export function diffLineNumbers(lines: string[], kinds = diffKinds(lines)): DiffRowNumbers[] {
   const none: DiffRowNumbers = { oldLine: null, newLine: null };
   let oldLine = 0;
   let newLine = 0;
   let inHunk = false;
-  return lines.map((line) => {
-    const header = hunk.exec(line);
+  return lines.map((line, index) => {
+    const header = HUNK.exec(line);
     if (header) {
       oldLine = Number(header[1]);
-      newLine = Number(header[2]);
+      newLine = Number(header[3]);
       inHunk = true;
       return none;
     }
-    if (!inHunk || line.startsWith("\\")) return none;
-    if (line.startsWith("-")) return { oldLine: oldLine++, newLine: null };
-    if (line.startsWith("+")) return { oldLine: null, newLine: newLine++ };
+    if (line.startsWith("diff --git ") || (kinds[index] === "meta" && line.startsWith("--- "))) inHunk = false;
+    if (!inHunk || kinds[index] === "meta") return none;
+    if (kinds[index] === "remove") return { oldLine: oldLine++, newLine: null };
+    if (kinds[index] === "add") return { oldLine: null, newLine: newLine++ };
     return { oldLine: oldLine++, newLine: newLine++ };
   });
 }
@@ -272,28 +294,20 @@ function rangeLength(ranges: IntralineRange[]): number {
  * partner, a pair with little in common, and a row rewritten through most of
  * its length get no entry and keep the plain whole-row tint.
  */
-export function intralineRanges(lines: string[]): Map<number, IntralineRange[]> {
+export function intralineRanges(lines: string[], kinds = diffKinds(lines)): Map<number, IntralineRange[]> {
   const result = new Map<number, IntralineRange[]>();
-  const hasHunk = lines.some((line) => line.startsWith("@@"));
-  let inHunk = !hasHunk;
 
   let index = 0;
   while (index < lines.length) {
-    const line = lines[index]!;
-    if (line.startsWith("@@")) {
-      inHunk = true;
-      index++;
-      continue;
-    }
-    if (!inHunk || !line.startsWith("-")) {
+    if (kinds[index] !== "remove") {
       index++;
       continue;
     }
 
     let removedEnd = index;
-    while (removedEnd < lines.length && lines[removedEnd]!.startsWith("-")) removedEnd++;
+    while (removedEnd < lines.length && kinds[removedEnd] === "remove") removedEnd++;
     let addedEnd = removedEnd;
-    while (addedEnd < lines.length && lines[addedEnd]!.startsWith("+")) addedEnd++;
+    while (addedEnd < lines.length && kinds[addedEnd] === "add") addedEnd++;
 
     const removedCount = removedEnd - index;
     const addedCount = addedEnd - removedEnd;
@@ -352,7 +366,7 @@ export function offsetHunkHeaders(diff: string, by: number): string {
 }
 
 /** Paired indices keep context aligned and leave gaps for unequal change runs. */
-export function sideBySideRows(lines: string[]): { old?: number; new?: number; header?: number }[] {
+export function sideBySideRows(lines: string[], kinds = diffKinds(lines)): { old?: number; new?: number; header?: number }[] {
   const rows: { old?: number; new?: number; header?: number }[] = [];
   let removed: number[] = [];
   let added: number[] = [];
@@ -360,14 +374,14 @@ export function sideBySideRows(lines: string[]): { old?: number; new?: number; h
     for (let i = 0; i < Math.max(removed.length, added.length); i++) rows.push({ old: removed[i], new: added[i] });
     removed = []; added = [];
   };
-  lines.forEach((line, index) => {
-    if (line.startsWith("-") && !line.startsWith("--- ")) {
+  lines.forEach((_, index) => {
+    if (kinds[index] === "remove") {
       if (added.length) flush();
       removed.push(index);
-    } else if (line.startsWith("+") && !line.startsWith("+++ ")) added.push(index);
+    } else if (kinds[index] === "add") added.push(index);
     else {
       flush();
-      rows.push(line.startsWith(" ") ? { old: index, new: index } : { header: index });
+      rows.push(kinds[index] === "context" ? { old: index, new: index } : { header: index });
     }
   });
   flush();

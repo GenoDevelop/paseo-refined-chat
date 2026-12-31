@@ -19,3 +19,11 @@ texts come from the respective font projects; these embedded fonts are
 
 Npm dependencies retain their own copyright and licensing conditions.
 See `package-lock.json` and license notices distributed with those packages.
+
+## PDF preview
+
+The server build uses `@hyzyla/pdfium` 3.0.1 (MIT, copyright 2023 Yevhenii Hyzyla)
+and the PDFium WebAssembly binary included in that package. Both are installed locally.
+Their license texts are distributed with the dependency in
+`node_modules/@hyzyla/pdfium/LICENSE.md` and
+`node_modules/@hyzyla/pdfium/THIRD_PARTY_NOTICES.md`.

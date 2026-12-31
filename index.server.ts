@@ -1,8 +1,11 @@
-import { documentRpc } from "./shared/document-rpc";
+import { readPdfPage } from "./server/pdf-page";
+import { documentRpc, pdfPageRpc } from "./shared/document-rpc";
 import { readDocument } from "./server/document";
 import { readImageSize } from "./server/image-size";
 import { promptImagesRpc } from "./shared/prompt-images-rpc";
 import { recoverPromptImages } from "./server/prompt-images";
+import { HighlightCache } from "./shared/highlight-cache";
+import { canHighlightCode } from "./shared/highlight-limits";
 import { fileHighlightLanguage } from "./shared/highlight-languages";
 import { spawn } from "node:child_process";
 import { open, readFile, realpath, stat, type FileHandle } from "node:fs/promises";
@@ -77,22 +80,6 @@ function revealWithShell(target: string, isDirectory: boolean): void {
 
 const DARK_THEME = "github-dark-default";
 const LIGHT_THEME = "github-light-default";
-
-/**
- * Tokenising runs on the daemon's event loop, so a runaway tool output would
- * stall every other request. Code past 400 KB or 4000 lines comes back
- * unhighlighted instead.
- *
- * The line limit is separate because the heavy grammars, TypeScript and shell
- * among them, cost time quadratic in the length of one line: measured here,
- * one 1 KB line takes about 40 ms, one 4 KB line about 640 ms, and one 400 KB
- * line never finishes. A line that long is minified code or an encoded blob,
- * whose colours nobody reads, so a single over-long line makes the whole block
- * plain as well.
- */
-const MAX_CODE_BYTES = 400 * 1024;
-const MAX_CODE_LINES = 4000;
-const MAX_LINE_CHARS = 1000;
 
 /** shiki packs the style flags into one number. Only these two reach the client. */
 const FONT_STYLE_ITALIC = 1;
@@ -258,22 +245,6 @@ function splitLines(code: string): string[] {
   return code.split(/\r?\n/);
 }
 
-/** Measures what the guards need in one pass, without allocating. */
-function measure(code: string): { lines: number; longest: number } {
-  let lines = 1;
-  let longest = 0;
-  let start = 0;
-  for (;;) {
-    const at = code.indexOf("\n", start);
-    if (at === -1) {
-      return { lines, longest: Math.max(longest, code.length - start) };
-    }
-    longest = Math.max(longest, at - start);
-    lines += 1;
-    start = at + 1;
-  }
-}
-
 /** One token per line, uncoloured, so the client still renders the text. */
 function plainLines(code: string): HighlightLine[] {
   return splitLines(code).map((text) => (text === "" ? [] : [{ text, color: null }]));
@@ -295,36 +266,7 @@ function toLines(tokenLines: readonly (readonly ShikiToken[])[]): HighlightLine[
   });
 }
 
-/**
- * Holds the last few results.
- *
- * A chat timeline mounts the same code block again on every re-render and on
- * every scroll back, so without this the daemon re-tokenises text it has
- * already seen. The key covers everything that changes the output. Map
- * iteration yields the oldest insertion first, which is the entry to evict.
- */
-const CACHE_LIMIT = 200;
-const cache = new Map<string, HighlightLine[]>();
-
-function cachePut(key: string, lines: HighlightLine[]): void {
-  if (cache.size >= CACHE_LIMIT) {
-    const oldest = cache.keys().next();
-    if (!oldest.done) cache.delete(oldest.value);
-  }
-  cache.set(key, lines);
-}
-
-/**
- * Fast 32-bit FNV-1a string hashing for compact cache keys.
- */
-function fnv1a(str: string): string {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < str.length; i++) {
-    hash ^= str.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16);
-}
+const cache = new HighlightCache<HighlightLine[]>();
 
 function tokenize(
   highlighter: Highlighter,
@@ -333,24 +275,15 @@ function tokenize(
   dark: boolean,
   theme: string,
 ): HighlightLine[] {
-  if (lang === null) return plainLines(code);
+  if (lang === null || !canHighlightCode(code)) return plainLines(code);
 
-  const size = measure(code);
-  if (
-    Buffer.byteLength(code, "utf8") > MAX_CODE_BYTES ||
-    size.lines > MAX_CODE_LINES ||
-    size.longest > MAX_LINE_CHARS
-  ) {
-    return plainLines(code);
-  }
-
-  const key = `${dark ? "d" : "l"}:${lang}:${fnv1a(code)}`;
+  const key = `${dark ? "d" : "l"}:${lang}:${code}`;
   const cached = cache.get(key);
   if (cached !== undefined) return cached;
 
   try {
     const lines = toLines(highlighter.codeToTokens(code, { lang, theme }).tokens);
-    cachePut(key, lines);
+    cache.set(key, lines);
     return lines;
   } catch {
     return plainLines(code);
@@ -378,7 +311,8 @@ function isNetworkPath(target: string): boolean {
 
 export default function contribute(server: PluginServerContext) {
   server.handle(documentRpc, readDocument);
-  server.handle(promptImagesRpc, async (input, { paseo }) => { try { return await recoverPromptImages(input, paseo); } catch { return { images: [], matched: false }; } });
+  server.handle(pdfPageRpc, readPdfPage);
+  server.handle(promptImagesRpc, async (input, { paseo }) => { try { return await recoverPromptImages(input, paseo); } catch { return { imageFiles: [], matched: false }; } });
   // Where a client with no browser storage keeps its preferences. A daemon
   // that cannot hold them must not take the file preview down with it.
   try {

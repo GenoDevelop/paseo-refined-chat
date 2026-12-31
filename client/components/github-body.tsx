@@ -45,6 +45,7 @@ export function GitHubBody({
         container: { gap: 8 },
         row: {
           flexDirection: "row",
+          flexWrap: "wrap",
           alignItems: "center",
           gap: 8,
           paddingVertical: 3,
@@ -56,8 +57,15 @@ export function GitHubBody({
           flexShrink: 1,
           minWidth: 0,
         },
-        value: { fontFamily: tokens.fontUi, fontSize: tokens.fs(11), color: tokens.foregroundMuted },
+        value: {
+          flexShrink: 1,
+          maxWidth: "100%",
+          fontFamily: tokens.fontUi,
+          fontSize: tokens.fs(11),
+          color: tokens.foregroundMuted,
+        },
         okValue: {
+          flexShrink: 1,
           fontFamily: tokens.fontUi,
           fontSize: tokens.fs(10),
           color: tokens.success,
@@ -67,6 +75,7 @@ export function GitHubBody({
           borderRadius: radius.chip,
         },
         badValue: {
+          flexShrink: 1,
           fontFamily: tokens.fontUi,
           fontSize: tokens.fs(10),
           color: tokens.danger,
@@ -95,7 +104,11 @@ export function GitHubBody({
           lineHeight: tokens.fs(17, "code"),
           color: tokens.foregroundMuted,
         },
-        note: { fontFamily: tokens.fontUi, fontSize: tokens.fs(11), color: tokens.foregroundSubtle },
+        note: {
+          fontFamily: tokens.fontUi,
+          fontSize: tokens.fs(11),
+          color: tokens.foregroundSubtle,
+        },
         toggle: {
           flexDirection: "row",
           alignItems: "center",

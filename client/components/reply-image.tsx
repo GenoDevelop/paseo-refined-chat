@@ -38,6 +38,7 @@ function formatBytes(bytes: number): string {
 export function ReplyImage({ file, caption, tokens }: ReplyImageProps) {
   const [hovered, setHovered] = useState(false);
   const [enlarged, setEnlarged] = useState(false);
+  const [unreadable, setUnreadable] = useState<string>();
 
   const styles = useMemo(
     () =>
@@ -90,6 +91,7 @@ export function ReplyImage({ file, caption, tokens }: ReplyImageProps) {
   }
 
   const uri = file.dataUri;
+  if (unreadable === uri) return <Text selectable style={styles.note}>Cannot display {caption} on this device.</Text>;
   const ratio = file.width && file.height ? file.width / file.height : null;
   const height = file.height ? Math.min(THUMB_HEIGHT, file.height) : THUMB_HEIGHT;
   const size: ViewStyle = ratio
@@ -111,7 +113,7 @@ export function ReplyImage({ file, caption, tokens }: ReplyImageProps) {
         onHoverOut={() => setHovered(false)}
         style={[styles.thumb, size, ZOOM_CURSOR]}
       >
-        <Image source={{ uri }} style={styles.image} resizeMode="cover" />
+        <Image onError={() => {setEnlarged(false); setUnreadable(uri)}} source={{ uri }} style={styles.image} resizeMode="contain" />
         {hovered ? (
           <View style={styles.overlay} pointerEvents="none">
             <Text style={styles.overlayTitle} numberOfLines={1}>

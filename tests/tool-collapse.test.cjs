@@ -9,6 +9,18 @@ const js = ts.transpileModule(source, {
 const loaded = { exports: {} };
 new Function("exports", "require", "module", js)(loaded.exports, require, loaded);
 const { collapseKind, sanitizeCollapseKinds, shouldAutoCollapse, cardLineCount, startsExpanded } = loaded.exports;
+
+test("Count what the card renders, even when the provider aliases output as code", () => {
+  const text = "a\nb\nc\nd\ne\nf\n";
+  for (const tool of ["read", "write", "shell", "git", "bash"]) {
+    const result = { tool, status: "completed", code: text, output: text };
+    assert.equal(cardLineCount(result), 6, tool);
+    assert.equal(shouldAutoCollapse(result, { kinds: [collapseKind(tool)], minLines: 10 }), false);
+    assert.equal(shouldAutoCollapse(result, { kinds: [collapseKind(tool)], minLines: 6 }), true);
+  }
+  assert.equal(cardLineCount({ tool: "edit", diff: "-old\n+new", output: text, code: text }), 2);
+  assert.equal(cardLineCount({ tool: "shell", shell: { stdout: text, stderr: "err" }, output: text }), 7);
+});
 const question = {
   question: "Colour?", multiple: false,
   options: [{ id: "a", label: "Purple" }, { id: "b", label: "Green" }], answers: ["Purple"],

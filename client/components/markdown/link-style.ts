@@ -158,7 +158,7 @@ export const FILE_EXTENSIONS = new Set([
 ]);
 
 /** True when the label reads as an address of its own that the target does not match. */
-function labelMisleads(label: string, href: string): boolean {
+export function labelMisleads(label: string, href: string): boolean {
   const text = label.trim();
   if (!/^(https?:\/\/)?[a-z0-9-]+(\.[a-z0-9-]+)+(\/\S*)?$/i.test(text)) return false;
   if (!/^https?:/i.test(text)) {
@@ -176,6 +176,17 @@ function labelMisleads(label: string, href: string): boolean {
  */
 export const LINK_UNDERLINE = Platform.OS === "web" ? "none" : "underline";
 
+// These controls have a link role but no native href. React Native Web
+// expects the browser to dispatch a click for Enter, which needs a real href.
+export const webLinkKeys = Platform.OS === "web" ? {
+  onKeyDown(event: React.KeyboardEvent<HTMLElement>) {
+    if (event.key !== "Enter" || event.defaultPrevented || event.target !== event.currentTarget) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat && !event.nativeEvent.isComposing) event.currentTarget.click();
+  },
+} : {};
+
 /**
  * For a card's own link, such as a file path: the hover underline and the
  * pointer, but no icon and no address bubble. The card already says what the
@@ -191,11 +202,11 @@ export function plainLinkProps(): TextProps {
  * that says what pressing does. The bubble rides on `data-rchref`, which is
  * what the address bubble reads, so the same rule draws it.
  */
-export function pathLinkProps(kind: "file" | "folder", opensPanel: boolean): TextProps {
+export function pathLinkProps(kind: "file" | "folder", opensPanel: boolean, path?: string): TextProps {
   if (Platform.OS !== "web") return {};
   const action =
     kind === "folder" ? "Open folder" : opensPanel ? "Open in side panel" : "Show in file manager";
-  return { dataSet: { rclink: true, rckind: kind, rchref: action } } as unknown as TextProps;
+  return { dataSet: { rclink: true, rckind: kind, rchref: path ? action + " · " + path : action } } as unknown as TextProps;
 }
 
 /** Web-only attributes for one link; the cast is needed because `TextProps` has no `dataSet`. */

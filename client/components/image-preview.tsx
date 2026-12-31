@@ -51,17 +51,17 @@ function formatBytes(bytes: number): string {
 export function ImagePreview({ path, file, tokens, onReveal, caption }: ImagePreviewProps) {
   const [shown, setShown] = useState(true);
   const [enlarged, setEnlarged] = useState(false);
+  const [unreadable, setUnreadable] = useState<string>();
+  const failed = !!file?.dataUri && unreadable === file.dataUri;
 
   const styles = useMemo(
     () =>
       StyleSheet.create({
-        // The card is as wide as its picture, not as wide as the column: a small
-        // image in a wide card is mostly empty frame. The floor keeps the header,
-        // with its size chips, from being squeezed to nothing.
+        // Let the header wrap within the available space.
         container: {
           alignSelf: "flex-start",
           maxWidth: "100%",
-          minWidth: 260,
+          minWidth: 0,
           borderRadius: radius.block,
           borderWidth: 1,
           borderColor: tokens.borderSubtle,
@@ -70,6 +70,7 @@ export function ImagePreview({ path, file, tokens, onReveal, caption }: ImagePre
         },
         header: {
           flexDirection: "row",
+          flexWrap: "wrap",
           alignItems: "center",
           gap: 8,
           paddingHorizontal: 10,
@@ -91,8 +92,15 @@ export function ImagePreview({ path, file, tokens, onReveal, caption }: ImagePre
           flexShrink: 1,
           minWidth: 0,
         },
-        chips: { flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 },
+        chips: {
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 6,
+          flexWrap: "wrap",
+          maxWidth: "100%",
+        },
         chip: {
+          flexShrink: 1,
           fontFamily: tokens.fontUi,
           fontSize: tokens.fs(10),
           color: tokens.foregroundSubtle,
@@ -164,6 +172,7 @@ export function ImagePreview({ path, file, tokens, onReveal, caption }: ImagePre
         <Glyph name="Image" size={13} color={tokens.foregroundMuted} />
         {onReveal && !caption ? (
           <Pressable
+            style={{ flexShrink: 1, minWidth: 0, maxWidth: "90%" }}
             accessibilityRole="link"
             accessibilityLabel={`Show ${path} in the file manager`}
             onPress={onReveal}
@@ -185,7 +194,7 @@ export function ImagePreview({ path, file, tokens, onReveal, caption }: ImagePre
             </Text>
           ))}
         </View>
-        {file?.dataUri ? (
+        {file?.dataUri && !failed ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={shown ? "Hide the image" : "Show the image"}
@@ -202,6 +211,8 @@ export function ImagePreview({ path, file, tokens, onReveal, caption }: ImagePre
         <Text style={styles.message}>Reading the file…</Text>
       ) : file.dataUri === null ? (
         <Text style={styles.message}>{file.error ?? "The image could not be read."}</Text>
+      ) : failed ? (
+        <Text style={styles.message}>This device could not display the image.</Text>
       ) : shown ? (
         <View style={styles.canvas}>
           <Pressable
@@ -212,6 +223,10 @@ export function ImagePreview({ path, file, tokens, onReveal, caption }: ImagePre
           >
             <Image
               source={{ uri: file.dataUri }}
+              onError={() => {
+                setEnlarged(false);
+                setUnreadable(file.dataUri ?? undefined);
+              }}
               style={{ width: "100%", height: "100%" }}
               resizeMode="contain"
               accessibilityLabel={caption ?? path}
@@ -220,7 +235,7 @@ export function ImagePreview({ path, file, tokens, onReveal, caption }: ImagePre
         </View>
       ) : null}
 
-      {file?.dataUri ? (
+      {file?.dataUri && !failed ? (
         <ImageViewer
           visible={enlarged}
           uri={file.dataUri}

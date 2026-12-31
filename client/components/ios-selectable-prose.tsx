@@ -2,6 +2,8 @@ import React, { useRef, useSyncExternalStore } from "react";
 import { Platform, StyleSheet, View, type TextStyle, type StyleProp } from "react-native";
 import { Markdown } from "@getpaseo/plugin/client/ui";
 import type { MdBlock, MdInline } from "./markdown/parse";
+import { pathKind } from "./markdown/file-path";
+import { hexMatches } from "./markdown/hex-color";
 
 export function isSelectableProseBlock(block: MdBlock): boolean {
   switch (block.kind) {
@@ -15,10 +17,12 @@ export function isSelectableProseBlock(block: MdBlock): boolean {
 export function selectableProseMarkdown(spans: MdInline[]): string | null {
   const parts: string[] = [];
   for (const span of spans) {
+    // Interactive spans must keep their own press handlers, including within formatting.
+    if ((span.kind === "text" || span.kind === "codeSpan") && span.text.includes("#") && hexMatches(span.text).length) return null;
     if (span.kind === "text") parts.push(span.text.replace(/([\\`*_{}\[\]()#+.!>|~-])/g, "\\$1"));
     else if (span.kind === "codeSpan") {
       // Paths retain the plugin's file-opening handler.
-      if (/[/\\]|https?:/.test(span.text)) return null;
+      if (/[/\\]|https?:/.test(span.text) || pathKind(span.text)) return null;
       const fence = "`".repeat(Math.max(0, ...(span.text.match(/`+/g) || []).map(run => run.length)) + 1);
       parts.push(`${fence} ${span.text} ${fence}`);
     } else if (span.kind === "strong" || span.kind === "emphasis" || span.kind === "strike") {

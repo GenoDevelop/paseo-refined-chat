@@ -11,3 +11,8 @@ export function sandboxFilePath(href: string): string | null {
   if (/^[\\/]{2}/.test(path) || !/^(?:[a-zA-Z]:[\\/]|\/)/.test(path)) return null;
   return path;
 }
+
+/** Archives are delivered through the file manager. The text panel can't display them. */
+export function isArchivePath(path: string): boolean {
+  return /\.(?:zip|7z|rar|tar|gz|tgz|bz2|xz|zst)(?:[:?#]|$)/i.test(path);
+}

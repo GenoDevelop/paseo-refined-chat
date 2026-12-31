@@ -15,12 +15,11 @@ import { installLinkStyle } from "./client/components/markdown/link-style";
 import { extractPromptImages } from "./client/prompt-images";
 import { attachRemotePreferences, getEnhancerPreferences } from "./client/preferences";
 import { yieldsToHost } from "./client/host-chat-display";
-import { attachQuestionArchive, captureCodexQuestions, isHiddenCodexReply, noteCodexAskProjection, onCodexAskChange } from "./client/codex-ask";
+import { attachQuestionArchive, captureCodexQuestions, isHiddenCodexReply, noteCodexAskProjection, onCodexReplyVisibilityChange } from "./client/codex-ask";
 import {
   isCardHidden,
   noteCardStatus,
   onHiddenChange,
-  reasoningCardId,
   toolCardId,
 } from "./client/card-runs";
 import {
@@ -225,17 +224,12 @@ export default function contribute(client: PluginClientContext) {
     Component: LiveToolCallRenderer,
   });
 
-  const addReasoningTransformer = () => client.addTimelineTransformer({
+  const removeReasoningTransformer = client.addTimelineTransformer({
     id: "omp-enhanced-reasoning",
     query: { itemType: "reasoning" },
     transform({ item, phase }) {
       if (item.type !== "reasoning") return undefined;
       if (yieldsToHost("reasoning")) return undefined;
-      const reasoningId = reasoningCardId(item.text);
-      if (hiddenByBar(reasoningId)) {
-        noteCardStatus(reasoningId, phase === "streaming" ? "running" : "done");
-        return { items: [] };
-      }
       return {
         items: [
           {
@@ -251,12 +245,9 @@ export default function contribute(client: PluginClientContext) {
       };
     },
   });
-  let removeReasoningTransformer = addReasoningTransformer();
   const removeHiddenListener = onHiddenChange(() => {
     removeToolTransformer();
     removeToolTransformer = addToolTransformer();
-    removeReasoningTransformer();
-    removeReasoningTransformer = addReasoningTransformer();
   });
 
   const removeReasoningRenderer = client.addTimelineRenderer({
@@ -305,7 +296,7 @@ export default function contribute(client: PluginClientContext) {
     query: { itemType: "user_message" },
     transform({ item }) {
       if (item.type !== "user_message") return undefined;
-      // Prefer host attachment metadata; older Codex histories can use native recovery.
+      // Prefer host attachment metadata; omitted fields can be read from daemon history.
       if (!getEnhancerPreferences().enhancedUserBubble) return undefined;
       if (yieldsToHost("user_message")) return undefined;
       const images = extractPromptImages(item);
@@ -349,7 +340,7 @@ export default function contribute(client: PluginClientContext) {
       removeUserTransformer = addUserTransformer();
     });
   };
-  const removeAskListener = onCodexAskChange(refreshUserTransformer);
+  const removeAskListener = onCodexReplyVisibilityChange(refreshUserTransformer);
   const removePlanListener = onPlanHistoryChange(refreshUserTransformer);
 
   const removeUserRenderer = client.addTimelineRenderer({

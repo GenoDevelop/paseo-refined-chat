@@ -41,7 +41,7 @@ export function ApprovalCard({ request, tokens, onApprove, onDeny }: ApprovalCar
     () =>
       StyleSheet.create({
         card: {
-          marginVertical: 10,
+          marginVertical: 4,
           borderRadius: radius.card,
           backgroundColor: tokens.surfaceGlass,
           borderWidth: 1,
@@ -51,6 +51,8 @@ export function ApprovalCard({ request, tokens, onApprove, onDeny }: ApprovalCar
           ...tokens.boxShadow,
         },
         header: {
+          flexWrap: "wrap",
+          gap: 8,
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
@@ -61,6 +63,8 @@ export function ApprovalCard({ request, tokens, onApprove, onDeny }: ApprovalCar
           borderBottomColor: tokens.borderSubtle,
         },
         headerLeft: {
+          flexWrap: "wrap",
+          flexShrink: 1,
           flexDirection: "row",
           alignItems: "center",
           gap: 8,
@@ -70,6 +74,7 @@ export function ApprovalCard({ request, tokens, onApprove, onDeny }: ApprovalCar
           fontSize: tokens.fs(16),
         },
         headerTitle: {
+          flexShrink: 1,
           fontFamily: tokens.fontUi,
           fontSize: tokens.fs(13),
           fontWeight: "700",
@@ -95,7 +100,7 @@ export function ApprovalCard({ request, tokens, onApprove, onDeny }: ApprovalCar
         },
         riskText: {
           fontFamily: tokens.fontUi,
-          fontSize: tokens.fs(10),
+          fontSize: tokens.fs(11),
           fontWeight: "700",
           textTransform: "uppercase",
           letterSpacing: 0.5,
@@ -118,6 +123,8 @@ export function ApprovalCard({ request, tokens, onApprove, onDeny }: ApprovalCar
           flexWrap: "wrap",
         },
         metaItem: {
+          flexWrap: "wrap",
+          maxWidth: "100%",
           flexDirection: "row",
           alignItems: "center",
           gap: 4,
@@ -128,6 +135,7 @@ export function ApprovalCard({ request, tokens, onApprove, onDeny }: ApprovalCar
           color: tokens.foregroundSubtle,
         },
         metaValue: {
+          flexShrink: 1,
           fontSize: tokens.fs(11),
           fontFamily: tokens.fontMono,
           color: tokens.foregroundMuted,
@@ -155,6 +163,7 @@ export function ApprovalCard({ request, tokens, onApprove, onDeny }: ApprovalCar
           color: tokens.warning,
         },
         resolvedBanner: {
+          flexWrap: "wrap",
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
@@ -170,6 +179,7 @@ export function ApprovalCard({ request, tokens, onApprove, onDeny }: ApprovalCar
           color: status === "approved" ? tokens.success : tokens.danger,
         },
         actionsFooter: {
+          flexWrap: "wrap",
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "flex-end",
@@ -228,7 +238,7 @@ export function ApprovalCard({ request, tokens, onApprove, onDeny }: ApprovalCar
           ...unselectable,
         },
         shortcutBadge: {
-          fontSize: tokens.fs(10),
+          fontSize: tokens.fs(11),
           fontFamily: tokens.fontUi,
           paddingHorizontal: 4,
           paddingVertical: 1,
@@ -238,7 +248,7 @@ export function ApprovalCard({ request, tokens, onApprove, onDeny }: ApprovalCar
           ...unselectable,
         },
         denyShortcutBadge: {
-          fontSize: tokens.fs(10),
+          fontSize: tokens.fs(11),
           fontFamily: tokens.fontUi,
           paddingHorizontal: 4,
           paddingVertical: 1,
@@ -361,23 +371,23 @@ export function ApprovalCard({ request, tokens, onApprove, onDeny }: ApprovalCar
                 : "Permission Denied by User"}
             </Text>
           </View>
-          <Pressable onPress={() => setStatus("pending")}>
+          <Pressable accessibilityRole="button" onPress={() => setStatus("pending")}>
             <Text style={styles.undoText}>Undo Decision</Text>
           </Pressable>
         </View>
       ) : (
         <View style={styles.actionsFooter}>
-          <Pressable onPress={handleDeny} style={styles.denyButton}>
+          <Pressable accessibilityRole="button" onPress={handleDeny} style={styles.denyButton}>
             <Glyph name="X" size={11} color={tokens.danger} />
             <Text style={styles.denyText}>Deny</Text>
             <Text style={styles.denyShortcutBadge}>Esc</Text>
           </Pressable>
 
-          <Pressable onPress={() => handleApprove("always")} style={styles.alwaysButton}>
+          <Pressable accessibilityRole="button" onPress={() => handleApprove("always")} style={styles.alwaysButton}>
             <Text style={styles.alwaysText}>Allow for Session</Text>
           </Pressable>
 
-          <Pressable onPress={() => handleApprove("once")} style={styles.approveButton}>
+          <Pressable accessibilityRole="button" onPress={() => handleApprove("once")} style={styles.approveButton}>
             <Glyph name="Check" size={12} color={tokens.accentForeground} />
             <Text style={styles.approveText}>Approve Once</Text>
             <Text style={styles.shortcutBadge}>⏎</Text>

@@ -1,3 +1,4 @@
+import { useReducedMotion } from "./reduced-motion";
 import React, { useState, useMemo, useEffect, useRef, useCallback } from "react";
 import { View, Text, Pressable, StyleSheet, Animated } from "react-native";
 import { Glyph } from "./glyph";
@@ -20,7 +21,10 @@ interface TaskListProps {
 }
 
 export function TaskList({ data, tokens, onToggleTask }: TaskListProps) {
-  const [tasks, setTasks] = useState<TaskItemData[]>(data.tasks);
+  const reduced = useReducedMotion();
+  // A local toggle belongs to this snapshot only. A host update always wins.
+  const [local, setLocal] = useState<{ source: TaskItemData[]; tasks: TaskItemData[] }>();
+  const tasks = local?.source === data.tasks ? local.tasks : data.tasks;
   const [expandedBlockedId, setExpandedBlockedId] = useState<string | null>(null);
 
   const completedCount = tasks.filter((t) => t.status === "completed").length;
@@ -31,16 +35,17 @@ export function TaskList({ data, tokens, onToggleTask }: TaskListProps) {
   // Progress slides to its new value; a bar that snaps reads as a glitch.
   const progress = useRef(new Animated.Value(progressPercent)).current;
   useEffect(() => {
+    if (reduced) { progress.setValue(progressPercent); return; }
     const animation = Animated.timing(progress, {
       toValue: progressPercent,
-      duration: 320,
+      duration: 220,
       useNativeDriver: false,
     });
     animation.start();
     return () => {
       animation.stop();
     };
-  }, [progressPercent, progress]);
+  }, [progressPercent, progress, reduced]);
   const animatedWidth = progress.interpolate({
     inputRange: [0, 100],
     outputRange: ["0%", "100%"],
@@ -70,22 +75,23 @@ export function TaskList({ data, tokens, onToggleTask }: TaskListProps) {
   const railHeight = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     const target = reachedIndex >= 0 ? (tickCentres[reachedIndex] ?? 0) : 0;
+    if (reduced) { railHeight.setValue(target); return; }
     const animation = Animated.timing(railHeight, {
       toValue: target,
-      duration: 420,
+      duration: 220,
       useNativeDriver: false,
     });
     animation.start();
     return () => {
       animation.stop();
     };
-  }, [reachedIndex, tickCentres, railHeight]);
+  }, [reachedIndex, tickCentres, railHeight, reduced]);
 
   const styles = useMemo(
     () =>
       StyleSheet.create({
         container: {
-          marginVertical: 10,
+          marginVertical: 4,
           borderRadius: radius.card,
           backgroundColor: tokens.surfaceGlass,
           borderWidth: 1,
@@ -95,7 +101,7 @@ export function TaskList({ data, tokens, onToggleTask }: TaskListProps) {
           ...selectableSurface,
         },
         header: {
-          paddingHorizontal: 16,
+          paddingHorizontal: 12,
           paddingTop: 14,
           paddingBottom: 12,
           borderBottomWidth: 1,
@@ -103,6 +109,8 @@ export function TaskList({ data, tokens, onToggleTask }: TaskListProps) {
           backgroundColor: tokens.surfaceGlass,
         },
         headerTop: {
+          flexWrap: "wrap",
+          gap: 8,
           flexDirection: "row",
           alignItems: "center",
           justifyContent: "space-between",
@@ -111,8 +119,10 @@ export function TaskList({ data, tokens, onToggleTask }: TaskListProps) {
         headerLeft: {
           flexDirection: "row",
           alignItems: "center",
-          gap: 10,
-          flex: 1,
+          gap: 8,
+          flexGrow: 1,
+          flexBasis: tokens.fs(170),
+          flexShrink: 1,
         },
         iconBubble: {
           width: 22,
@@ -136,22 +146,11 @@ export function TaskList({ data, tokens, onToggleTask }: TaskListProps) {
           fontFamily: tokens.fontUi,
           fontSize: tokens.fs(16),
         },
-        phaseBadge: {
-          fontFamily: tokens.fontUi,
-          fontSize: tokens.fs(11),
-          fontWeight: "600",
-          textTransform: "uppercase",
-          letterSpacing: 0.5,
-          color: tokens.accent,
-          backgroundColor: tokens.accentBg,
-          paddingHorizontal: 8,
-          paddingVertical: 2,
-          borderRadius: radius.chip,
-        },
         headerTitle: {
           fontFamily: tokens.fontUi,
-          fontSize: tokens.fs(14),
-          fontWeight: "700",
+          fontSize: tokens.fs(13),
+          flexShrink: 1,
+          fontWeight: "600",
           color: tokens.foreground,
         },
         progressRatio: {
@@ -283,7 +282,7 @@ export function TaskList({ data, tokens, onToggleTask }: TaskListProps) {
     else if (task.status === "in_progress") nextStatus = "completed";
     else if (task.status === "completed") nextStatus = "pending";
 
-    setTasks((prev) => prev.map((t) => (t.id === task.id ? { ...t, status: nextStatus } : t)));
+    setLocal({ source: data.tasks, tasks: tasks.map(t => t.id === task.id ? { ...t, status: nextStatus } : t) });
     onToggleTask?.(task.id, nextStatus);
   };
 
@@ -304,9 +303,6 @@ export function TaskList({ data, tokens, onToggleTask }: TaskListProps) {
               <View style={styles.titleGroup}>
                 <Text selectable style={styles.headerTitle}>
                   {data.phaseName}
-                </Text>
-                <Text selectable style={styles.phaseBadge}>
-                  OMP todo
                 </Text>
               </View>
             </View>
@@ -347,6 +343,8 @@ export function TaskList({ data, tokens, onToggleTask }: TaskListProps) {
                 onLayout={(event) => recordTick(taskIndex, event.nativeEvent.layout.y)}
               >
                 <Pressable
+                  accessibilityRole="button"
+                  hitSlop={8}
                   accessibilityLabel={`Set ${task.title} status`}
                   onPress={() => toggleStatus(task)}
                   style={styles.taskDot}

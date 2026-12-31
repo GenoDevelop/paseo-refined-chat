@@ -18,6 +18,8 @@ export type PluginSurfaceColors = PluginTheme["colors"];
  * tier a surface belongs to is stated once and stays consistent.
  */
 export const radius = { card: 12, block: 8, chip: 5 } as const;
+export const spacing = { xs: 4, sm: 8, card: 12, section: 16 } as const;
+export const cardMetrics = { minHeaderHeight: Platform.OS === "web" ? 34 : 44, longBody: 280, caption: 11 } as const;
 
 /**
  * One family name per stack, never a comma-separated CSS list. React Native's
@@ -57,12 +59,12 @@ export function monoFamily(monoFont: MonoFontPreference, custom: string): string
   if (monoFont === "custom" && custom !== "") {
     return Platform.OS === "web" ? `"${custom}", ${hostMonoFont}` : custom;
   }
-  return undefined;
+  return Platform.OS === "web" ? undefined : hostMonoFont;
 }
 
 /** The family a React Native style takes for the chosen interface font. */
 export const uiFontFamily = (uiFont: UiFontPreference): string =>
-  uiFont === "system" ? "System" : fontUi;
+  Platform.OS === "android" ? "sans-serif" : Platform.OS !== "web" || uiFont === "system" ? "System" : fontUi;
 
 /**
  * The same choice as a CSS stack, for the few elements built outside React.
@@ -224,6 +226,11 @@ function isDarkSurface(color: string): boolean {
   return (0.299 * rgba.r + 0.587 * rgba.g + 0.114 * rgba.b) / 255 < 0.5;
 }
 
+/** A custom accent can be as dark or light as the card it is drawn on. */
+export function captionTint(tokens: ExtendedThemeTokens, color: string): string {
+  return mix(color, tokens.foreground, isDarkSurface(color) === tokens.isDark ? 0.62 : 0.22);
+}
+
 // PluginTheme only carries six colours, so every other surface is derived from
 // the host foreground/accent with alpha. That keeps the plugin on-theme for any
 // Paseo theme instead of hard-coding a palette that matches only one of them.
@@ -276,7 +283,7 @@ export function buildThemeTokens(
     // Translucent so the blur behind them reads, but still dense enough to
     // keep text legible over whatever scrolls past.
     surfaceGlass: preferences.frostedGlass
-      ? withAlpha(colors.surface0, isDark ? 0.52 : 0.64)
+      ? withAlpha(colors.surface0, isDark ? 0.7 : 0.78)
       : colors.surface0,
     surfaceCodeGlass: preferences.frostedGlass
       ? isDark
@@ -288,17 +295,17 @@ export function buildThemeTokens(
 
     foreground: fg,
     foregroundMuted: colors.foregroundMuted,
-    foregroundSubtle: withAlpha(colors.foregroundMuted, 0.7),
+    foregroundSubtle: withAlpha(colors.foregroundMuted, 0.88),
 
     accent,
     strong,
     markBackground: withAlpha(markPen, isDark ? 0.32 : 0.6),
     accentForeground: colors.accentForeground,
     accentBg: withAlpha(accent, isDark ? 0.14 : 0.1),
-    userSurface: withAlpha(fg, isDark ? 0.1 : 0.06),
-    userBorder: withAlpha(fg, isDark ? 0.14 : 0.12),
+    userSurface: withAlpha(fg, isDark ? 0.085 : 0.055),
+    userBorder: withAlpha(fg, isDark ? 0.115 : 0.095),
     userText: fg,
-    userTextMuted: colors.foregroundMuted,
+    userTextMuted: mix(colors.foregroundMuted, fg, 0.12),
 
     success,
     successBg: withAlpha(success, tint),
@@ -317,8 +324,8 @@ export function buildThemeTokens(
     boxShadow: {
       shadowColor: "#000000",
       shadowOffset: { width: 0, height: 2 },
-      shadowOpacity: isDark ? 0.12 : 0.08,
-      shadowRadius: 5,
+      shadowOpacity: isDark ? 0.075 : 0.055,
+      shadowRadius: 3,
       elevation: 1,
     },
 
@@ -336,7 +343,7 @@ export function buildThemeTokens(
       diffRemoveBg: withAlpha(danger, tint),
       diffRemoveMarker: danger,
       diffRemoveEmphasisBg: withAlpha(danger, isDark ? 0.34 : 0.28),
-      hunk: withAlpha(colors.foregroundMuted, 0.7),
+      hunk: withAlpha(colors.foregroundMuted, 0.88),
     },
   };
 }

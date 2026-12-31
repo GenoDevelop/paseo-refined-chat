@@ -14,11 +14,12 @@ const STYLE_ELEMENT_ID = "refined-chat-frosted";
  * under a nested block from turning grey.
  */
 const FROSTED_RULE = `[data-ompfrost] {
-  -webkit-backdrop-filter: blur(14px) saturate(150%);
-  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(9px) saturate(120%);
+  backdrop-filter: blur(9px) saturate(120%);
 }
 /* Turning the setting off paints surfaces solid, so a blur behind them would
    be invisible yet still re-filtered on every repaint. Drop it outright. */
+[data-ompfrost] [data-ompfrost],
 [data-ompfrost-off] [data-ompfrost] {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;

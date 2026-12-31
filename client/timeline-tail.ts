@@ -14,34 +14,56 @@ interface Tail {
   at: number;
 }
 
-let tail: Tail | null = null;
-const listeners = new Set<() => void>();
+// A newer reply in a neighbouring panel must not remove this panel's footer.
+// Notify just the affected rows, not every item mounted in the conversation.
+type Listener = () => void;
+const tails = new Map<string, Tail>();
+const listeners = new Map<string, Map<string, Set<Listener>>>();
 
-function publish(): void {
-  for (const listener of listeners) listener();
+export function noteTimelineItem(agentId: string, key: string, at: number): void {
+  const prior = tails.get(agentId);
+  if (prior && prior.at >= at) return;
+  tails.set(agentId, { key, at });
+  if (prior?.key === key) return;
+  const rows = listeners.get(agentId);
+  if (prior) rows?.get(prior.key)?.forEach((listener) => listener());
+  rows?.get(key)?.forEach((listener) => listener());
 }
 
-/** Records an item's arrival. A later arrival takes the tail; ties keep the incumbent. */
-export function noteTimelineItem(key: string, at: number): void {
-  if (tail && (at < tail.at || (at === tail.at && key !== tail.key))) return;
-  if (tail && tail.key === key && tail.at === at) return;
-  tail = { key, at };
-  publish();
+export function getTimelineTail(agentId: string): string | null {
+  return tails.get(agentId)?.key ?? null;
 }
 
-export function getTimelineTail(): string | null {
-  return tail?.key ?? null;
-}
-
-function subscribe(listener: () => void): () => void {
-  listeners.add(listener);
+function subscribe(agentId: string, key: string, listener: Listener): () => void {
+  let rows = listeners.get(agentId);
+  if (!rows) {
+    rows = new Map();
+    listeners.set(agentId, rows);
+  }
+  let row = rows.get(key);
+  if (!row) {
+    row = new Set();
+    rows.set(key, row);
+  }
+  row.add(listener);
   return () => {
-    listeners.delete(listener);
+    row.delete(listener);
+    if (!row.size) rows.delete(key);
+    if (!rows.size) {
+      listeners.delete(agentId);
+      // A replacement row can mount in the same commit.
+      queueMicrotask(() => {
+        if (!listeners.has(agentId)) tails.delete(agentId);
+      });
+    }
   };
 }
 
-/** True while this item is the newest one the plugin has drawn. */
-export function useIsTimelineTail(key: string): boolean {
-  const getSnapshot = useCallback(() => tail?.key === key, [key]);
-  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+export function useIsTimelineTail(agentId: string, key: string): boolean {
+  const listen = useCallback(
+    (listener: Listener) => subscribe(agentId, key, listener),
+    [agentId, key],
+  );
+  const read = useCallback(() => getTimelineTail(agentId) === key, [agentId, key]);
+  return useSyncExternalStore(listen, read, read);
 }

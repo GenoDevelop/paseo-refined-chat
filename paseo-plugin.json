@@ -3,7 +3,8 @@
   "name": "Refined Chat",
   "description": "Customizable chat typography and tool-card presentation for Paseo coding agents.",
   "media": [
-    "images/hero.png"
+    "images/hero.png",
+    "docs/images/settings.png"
   ],
   "requirements": {
     "paseo": ">=0.14.0"
@@ -14,6 +15,10 @@
       "ci",
       "--omit=dev",
       "--ignore-scripts"
+    ],
+    [
+      "node",
+      "scripts/build-pdf-worker.cjs"
     ]
   ]
 }

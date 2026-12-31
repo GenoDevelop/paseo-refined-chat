@@ -1,25 +1,38 @@
 import { fileHighlightLanguage } from "../../shared/highlight-languages";
-import React, { useState, useCallback, useEffect, useMemo } from "react";
-import { View, Text, Pressable, StyleSheet, Modal, ScrollView, Platform } from "react-native";
-import { copyText } from "@getpaseo/plugin/client/react-native";
+import React, { useState, useEffect, useMemo, useCallback } from "react";
+import { View, Text, Pressable, StyleSheet, Modal, ScrollView, Platform, SafeAreaView } from "react-native";
+import { useCopy } from "./use-copy";
+import { canHighlightCode } from "../../shared/highlight-limits";
 import { LINK_UNDERLINE, plainLinkProps } from "./markdown/link-style";
 import { Glyph } from "./glyph";
 import { frosted } from "./frosted";
 import { surfaceProps } from "./view-props";
-import { glowing } from "./glow";
 import { Pop } from "./motion";
-import { radius, type ExtendedThemeTokens } from "./theme-tokens";
+import { useReducedMotion } from "./reduced-motion";
+import { cardMetrics, radius, spacing, type ExtendedThemeTokens } from "./theme-tokens";
 import { FileTypeLogo, detectFileType } from "./file-type-logo";
 import { selectableSurface, unselectable } from "./selection";
 import { selectionCodeSurface, selectionSurface } from "./selection-actions";
 import { useHighlightedLines } from "../highlight";
-import { findOutputPaths } from "../output-paths";
-import type { PathKind } from "./markdown/file-path";
-import { diffLineNumbers, intralineRanges, sideBySideRows } from "./diff-text";
+import {
+  diffKinds,
+  type DiffKind,
+  diffLineNumbers,
+  intralineRanges,
+  sideBySideRows,
+} from "./diff-text";
 import { planFold, useFold } from "../fold";
 import { FoldBar } from "./fold-bar";
-import type { IntralineRange } from "./diff-text";
-import type { HighlightLine, HighlightToken } from "../../shared/highlight-rpc";
+import {
+  classifyLines,
+  renderDiffBodyLine,
+  renderShikiLine,
+  renderSyntaxLine,
+  type LineEmphasis,
+} from "./syntax-line";
+
+export { classifyLines, detectEmbedded } from "./syntax-line";
+export { renderPlainOutput, renderTerminalOutput, type OpenOutputPath } from "./terminal-output";
 
 interface SyntaxHighlightProps {
   code: string;
@@ -37,85 +50,15 @@ interface SyntaxHighlightProps {
   maxLines?: number;
   filename?: string;
   compact?: boolean;
-  /** Shows the file in the machine's own file manager. Omitted: plain label. */
+  /** The tool header already names the shell. Let short commands share a row with Copy. */
+  command?: boolean;
+  /** Opens the file using the current path preference. Omitted: plain label. */
   onRevealFile?: () => void;
   /** A row to mark, counted from 1 on the file's own numbering (see `startLine`). */
   highlightLine?: number;
   /** Where the marked row sits, in pixels from the top of the block, once it is laid out. */
   onHighlightPosition?: (y: number) => void;
 }
-
-const STATIC_KEYWORDS: Record<string, true> = {
-  import: true,
-  export: true,
-  from: true,
-  default: true,
-  const: true,
-  let: true,
-  var: true,
-  function: true,
-  return: true,
-  async: true,
-  await: true,
-  if: true,
-  else: true,
-  switch: true,
-  case: true,
-  try: true,
-  catch: true,
-  type: true,
-  interface: true,
-  class: true,
-  new: true,
-  extends: true,
-  implements: true,
-};
-
-const PYTHON_KEYWORDS: Record<string, true> = {
-  import: true,
-  from: true,
-  as: true,
-  def: true,
-  lambda: true,
-  return: true,
-  yield: true,
-  async: true,
-  await: true,
-  if: true,
-  elif: true,
-  else: true,
-  for: true,
-  while: true,
-  in: true,
-  is: true,
-  not: true,
-  and: true,
-  or: true,
-  try: true,
-  except: true,
-  finally: true,
-  raise: true,
-  with: true,
-  class: true,
-  pass: true,
-  global: true,
-  None: true,
-  True: true,
-  False: true,
-  self: true,
-};
-
-/** Eval runs both kernels, so the callout must colour either dialect. */
-function keywordsFor(language: string): Record<string, true> {
-  return language === "python" ? PYTHON_KEYWORDS : STATIC_KEYWORDS;
-}
-
-/**
- * Strings, numbers, identifiers, and punctuation. Identifiers cover keywords
- * too, so the dialect lives in the lookup table rather than this pattern.
- */
-const CODE_TOKEN_RE =
-  /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|\b\d+\b|[a-zA-Z_$][a-zA-Z0-9_$]*|[^\s\w]+)/g;
 
 /**
  * The dialect used to colour code tokens. A diff carries no dialect of its own,
@@ -135,11 +78,8 @@ function dialectFor(isDiff: boolean, language: string, filename?: string): strin
  * every non-diff block. Reading it for the neighbouring rows is what lets a
  * run of changes render as one shape instead of a stack of them.
  */
-function diffTint(line: string | undefined, isDiff: boolean): "add" | "remove" | null {
-  if (!isDiff || line === undefined || isDiffChrome(line)) return null;
-  if (line.startsWith("+")) return "add";
-  if (line.startsWith("-")) return "remove";
-  return null;
+function diffTint(kind?: DiffKind) {
+  return kind === "add" || kind === "remove" ? kind : null;
 }
 
 /** A unified hunk header, which no source file opens a line with. */
@@ -163,277 +103,45 @@ function looksLikeUnifiedDiff(lines: string[]): boolean {
   return false;
 }
 
-/** The two file headers open with a marker, so they are matched by shape. */
-const DIFF_FILE_HEADER_RE = /^(?:---|\+\+\+)(?:\s|$)/;
-
-/**
- * Whether the diff format owns this line rather than the patched file.
- *
- * Every body line of a unified diff opens with `+`, `-` or a space, so anything
- * else is chrome by construction: `@@`, `diff --git`, `index`, the mode lines
- * and `\ No newline at end of file`. The file headers are the exception, and
- * they are the reason this is not a bare first-character test.
- */
-function isDiffChrome(line: string): boolean {
-  if (line === "") return false;
-  const head = line[0];
-  if (head !== "+" && head !== "-" && head !== " ") return true;
-  return DIFF_FILE_HEADER_RE.test(line);
+/** Leave an empty line for each header so source tokens keep their row index. */
+function strippedDiffCode(lines: string[], kinds: DiffKind[]): string {
+  return lines.map((line, i) => (kinds[i] === "meta" ? "" : line.slice(1))).join("\n");
 }
 
-/**
- * The diff's content with the markers taken off, for the file's own grammar.
- *
- * One line out per line in, so a token row still belongs to the row it is drawn
- * on: a chrome line contributes an empty line instead of disappearing, which
- * keeps every later line on its own number.
- */
-function strippedDiffCode(lines: string[]): string {
-  const stripped: string[] = [];
-  for (const line of lines) {
-    stripped.push(isDiffChrome(line) ? "" : line.slice(1));
+/** Count hidden lines without splitting them into a second array of strings. */
+function codeWindow(code: string, limit: number) {
+  const full = code.replace(/\r?\n$/, "");
+  if (limit <= 0) return { full, preview: full, plan: null };
+  let count = 1;
+  let end = full.length;
+  for (let at = full.indexOf("\n"); at >= 0; at = full.indexOf("\n", at + 1)) {
+    if (count === limit) end = full[at - 1] === "\r" ? at - 1 : at;
+    count++;
   }
-  return stripped.join("\n");
+  const plan = planFold(count, limit, "head");
+  return { full, preview: plan ? full.slice(0, end) : full, plan };
 }
 
-/** A tag opening or closing marks the text as markup. */
-const HTML_LIKE = /<\/?[a-zA-Z][\w-]*(?:\s|\/?>)/;
-/** A declaration inside a block marks the text as style rules. */
-const CSS_LIKE = /[a-zA-Z-]+\s*:\s*[^;{}]+;/;
-
-export function detectEmbedded(text: string): "html" | "css" | null {
-  if (HTML_LIKE.test(text)) return "html";
-  if (text.includes("{") && CSS_LIKE.test(text)) return "css";
-  return null;
-}
-
-/**
- * JavaScript carries markup and style rules inside template literals, and a
- * literal routinely spans many lines. Highlighting runs per line, so the dialect
- * of each line is resolved up front: a template's whole body is read once,
- * classified once, and that verdict is applied to every line it covers.
- */
-export function classifyLines(lines: string[], base: string): string[] {
-  // A block that already declares itself markup or styles needs no detection.
-  if (base === "html" || base === "css" || base === "bash") {
-    return lines.map(() => base);
-  }
-
-  const dialects: string[] = new Array(lines.length).fill(base);
-
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i] ?? "";
-    const open = line.indexOf("`");
-    if (open === -1) continue;
-
-    // Find the line that closes this template literal.
-    let end = i;
-    if (line.indexOf("`", open + 1) === -1) {
-      while (end + 1 < lines.length && !lines[end + 1]?.includes("`")) end++;
-      end = Math.min(end + 1, lines.length - 1);
-    }
-
-    const body = lines.slice(i, end + 1).join("\n");
-    const embedded = detectEmbedded(body);
-    if (embedded) {
-      for (let j = i; j <= end; j++) dialects[j] = embedded;
-    }
-    i = end;
-  }
-
-  return dialects;
-}
-
-/** `${...}` stays JavaScript wherever it is spliced in. */
-const INTERPOLATION_RE = /\$\{[^}]*\}/g;
-
-/**
- * Splits a line on its interpolations, tokenising the literal parts with
- * `renderPart` and the spliced expressions as accented code.
- */
-function renderWithInterpolation(
-  line: string,
-  tokens: ExtendedThemeTokens,
-  renderPart: (text: string) => React.ReactNode,
-): React.ReactNode {
-  INTERPOLATION_RE.lastIndex = 0;
-  const parts: React.ReactNode[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-
-  // Each literal run is wrapped so its own token array keeps a stable key.
-  const pushLiteral = (text: string, index: number) => {
-    parts.push(
-      <Text key={`l${index}`} selectable>
-        {renderPart(text)}
-      </Text>,
-    );
-  };
-
-  while ((match = INTERPOLATION_RE.exec(line)) !== null) {
-    if (match.index > lastIndex) {
-      pushLiteral(line.slice(lastIndex, match.index), lastIndex);
-    }
-    parts.push(
-      <Text key={`i${match.index}`} selectable style={{ color: tokens.accent }}>
-        {match[0]}
-      </Text>,
-    );
-    lastIndex = match.index + match[0].length;
-  }
-
-  if (lastIndex < line.length) pushLiteral(line.slice(lastIndex), lastIndex);
-  return parts;
-}
-
-const HTML_TOKEN_RE =
-  /(<!--[\s\S]*?-->|<\/?[a-zA-Z][\w-]*|\/?>|[a-zA-Z-]+(?=\s*=)|"[^"]*"|'[^']*'|=)/g;
-
-function renderHtmlTokens(
-  text: string,
-  tokens: ExtendedThemeTokens,
-  keyPrefix: string,
-): React.ReactNode {
-  HTML_TOKEN_RE.lastIndex = 0;
-  const parts: React.ReactNode[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-
-  while ((match = HTML_TOKEN_RE.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      parts.push(text.slice(lastIndex, match.index));
-    }
-    const token = match[0];
-    const key = `${keyPrefix}h${match.index}`;
-
-    if (token.startsWith("<!--")) {
-      parts.push(
-        <Text key={key} selectable style={{ color: tokens.syntax.comment }}>
-          {token}
-        </Text>,
-      );
-    } else if (token.startsWith("<") || token === ">" || token === "/>") {
-      parts.push(
-        <Text key={key} selectable style={{ color: tokens.syntax.keyword, fontWeight: "600" }}>
-          {token}
-        </Text>,
-      );
-    } else if (token.startsWith('"') || token.startsWith("'")) {
-      parts.push(
-        <Text key={key} selectable style={{ color: tokens.syntax.string }}>
-          {token}
-        </Text>,
-      );
-    } else if (token === "=") {
-      parts.push(
-        <Text key={key} selectable style={{ color: tokens.foregroundMuted }}>
-          {token}
-        </Text>,
-      );
-    } else {
-      // An attribute name, matched by its lookahead to `=`.
-      parts.push(
-        <Text key={key} selectable style={{ color: tokens.syntax.property }}>
-          {token}
-        </Text>,
-      );
-    }
-
-    lastIndex = match.index + token.length;
-  }
-
-  if (lastIndex < text.length) parts.push(text.slice(lastIndex));
-  return parts;
-}
-
-const CSS_TOKEN_RE =
-  /(\/\*[\s\S]*?\*\/|[{}:;]|"[^"]*"|'[^']*'|#[0-9a-fA-F]{3,8}\b|-?\d+(?:\.\d+)?(?:px|em|rem|%|vh|vw|s|ms|fr|deg)?|[@.#]?[a-zA-Z][\w-]*)/g;
-
-function renderCssTokens(
-  text: string,
-  tokens: ExtendedThemeTokens,
-  keyPrefix: string,
-): React.ReactNode {
-  CSS_TOKEN_RE.lastIndex = 0;
-  const parts: React.ReactNode[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  // A name before the first colon is a property; after it, a value.
-  let inValue = false;
-
-  while ((match = CSS_TOKEN_RE.exec(text)) !== null) {
-    if (match.index > lastIndex) parts.push(text.slice(lastIndex, match.index));
-    const token = match[0];
-    const key = `${keyPrefix}c${match.index}`;
-
-    if (token.startsWith("/*")) {
-      parts.push(
-        <Text key={key} selectable style={{ color: tokens.syntax.comment }}>
-          {token}
-        </Text>,
-      );
-    } else if (token === ":") {
-      inValue = true;
-      parts.push(
-        <Text key={key} selectable style={{ color: tokens.foregroundMuted }}>
-          {token}
-        </Text>,
-      );
-    } else if (token === ";" || token === "{" || token === "}") {
-      inValue = false;
-      parts.push(
-        <Text key={key} selectable style={{ color: tokens.foregroundMuted }}>
-          {token}
-        </Text>,
-      );
-    } else if (token.startsWith("#") && /^#[0-9a-fA-F]{3,8}$/.test(token)) {
-      parts.push(
-        <Text key={key} selectable style={{ color: tokens.syntax.number }}>
-          {token}
-        </Text>,
-      );
-    } else if (/^-?\d/.test(token)) {
-      parts.push(
-        <Text key={key} selectable style={{ color: tokens.syntax.number }}>
-          {token}
-        </Text>,
-      );
-    } else if (token.startsWith('"') || token.startsWith("'")) {
-      parts.push(
-        <Text key={key} selectable style={{ color: tokens.syntax.string }}>
-          {token}
-        </Text>,
-      );
-    } else if (inValue) {
-      parts.push(
-        <Text key={key} selectable style={{ color: tokens.syntax.string }}>
-          {token}
-        </Text>,
-      );
-    } else if (token.startsWith("@") || token.startsWith(".") || token.startsWith("#")) {
-      parts.push(
-        <Text key={key} selectable style={{ color: tokens.syntax.keyword, fontWeight: "600" }}>
-          {token}
-        </Text>,
-      );
-    } else {
-      parts.push(
-        <Text key={key} selectable style={{ color: tokens.syntax.property }}>
-          {token}
-        </Text>,
-      );
-    }
-
-    lastIndex = match.index + token.length;
-  }
-
-  if (lastIndex < text.length) parts.push(text.slice(lastIndex));
-  return parts;
+/** At large font sizes a narrow pane can fit just the gutters. Keep the two
+ * sides aligned and allow panning across the rows, leaving controls in place. */
+function CodeRows({ minWidth, children }: { minWidth: number; children: React.ReactNode }) {
+  const [width, setWidth] = useState(0);
+  return (
+    <View onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
+      {width > 0 && width < minWidth ? (
+        <ScrollView horizontal>
+          <View style={{ width: minWidth }}>{children}</View>
+        </ScrollView>
+      ) : (
+        children
+      )}
+    </View>
+  );
 }
 
 export function SyntaxHighlightBlock({
   code,
-  language = "typescript",
+  language: hint,
   tokens,
   showLineNumbers = false,
   startLine = 1,
@@ -441,18 +149,25 @@ export function SyntaxHighlightBlock({
   maxLines = 0,
   filename,
   compact = false,
+  command = false,
   onRevealFile,
   highlightLine,
   onHighlightPosition,
 }: SyntaxHighlightProps) {
-  const [copied, setCopied] = useState(false);
+  const language = hint ?? (filename ? (fileHighlightLanguage(filename) ?? "text") : "typescript");
+  const { copy, copied, failed } = useCopy(code);
+  const reducedMotion = useReducedMotion();
   const [split, setSplit] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   useEffect(() => {
     if (!fullscreen || Platform.OS !== "web" || typeof document === "undefined") return;
-    const close = (event: KeyboardEvent) => { if (event.key === "Escape") { event.stopPropagation(); setFullscreen(false); } };
-    document.addEventListener("keydown", close, true);
-    return () => document.removeEventListener("keydown", close, true);
+    // Keep host shortcuts out of the way. Modal owns Escape on keyup. Closing
+    // on keydown too would send that keyup to the dialog behind the diff.
+    const guard = (event: KeyboardEvent) => {
+      if (event.key === "Escape") event.stopPropagation();
+    };
+    document.addEventListener("keydown", guard, true);
+    return () => document.removeEventListener("keydown", guard, true);
   }, [fullscreen]);
   // The marked row's offset inside the code area and the code area's inside the
   // block: layout reports each separately and in no fixed order.
@@ -462,35 +177,38 @@ export function SyntaxHighlightBlock({
     if (rowY !== null && areaY !== null) onHighlightPosition?.(areaY + rowY);
   }, [rowY, areaY, onHighlightPosition]);
 
-  // The host clipboard works on every platform; `navigator.clipboard` is
-  // missing on native. "Copied" shows only once the copy has gone through.
-  const handleCopy = useCallback(() => {
-    copyText(code).then(
-      () => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1800);
-      },
-      () => {},
-    );
-  }, [code]);
-
-  const lines = useMemo(() => code.trimEnd().split("\n"), [code]);
-  // A long block shows its first lines and offers the rest. The copy button
-  // above reads `code`, so it still copies everything.
-  const plan = useMemo(() => planFold(lines.length, maxLines, "head"), [lines.length, maxLines]);
-  const { folded, open, setOpen: setFoldOpen } = useFold(code, plan);
-  // A diff is a diff whatever the label says, and everything below reads this
-  // flag rather than the label.
+  const { full, preview, plan } = useMemo(() => codeWindow(code, maxLines), [code, maxLines]);
+  const { folded, open, setOpen: setFoldOpen, foldRef } = useFold(code, plan);
+  const visible = folded && !fullscreen ? preview : full;
+  const lines = useMemo(() => visible.split(/\r?\n/), [visible]);
+  // Only inspect a short prefix to classify even a one-line folded preview.
   const isDiff = useMemo(
-    () => language === "diff" || looksLikeUnifiedDiff(lines),
-    [language, lines],
+    () => language === "diff" || looksLikeUnifiedDiff(full.split(/\r?\n/, DIFF_SCAN_LINES + 1)),
+    [language, full],
   );
+  const plain = /^(?:text|txt|plaintext)$/i.test(language.trim());
+  const highlight = useMemo(
+    () => (isDiff || !plain) && canHighlightCode(visible),
+    [visible, isDiff, plain],
+  );
+  const kinds = useMemo(() => (isDiff ? diffKinds(lines) : undefined), [isDiff, lines]);
   const diffNumbers = useMemo(
-    () =>
-      isDiff && !relativeDiff ? diffLineNumbers(lines) : undefined,
-    [isDiff, relativeDiff, lines],
+    () => (showLineNumbers && kinds && !relativeDiff ? diffLineNumbers(lines, kinds) : undefined),
+    [kinds, relativeDiff, lines, showLineNumbers],
   );
-  const intraline = useMemo(() => (isDiff ? intralineRanges(lines) : undefined), [isDiff, lines]);
+  const digits = useMemo(() => {
+    if (!showLineNumbers || (isDiff && relativeDiff)) return 0;
+    const largest = diffNumbers
+      ? diffNumbers.reduce((max, row) => Math.max(max, row.oldLine ?? 0, row.newLine ?? 0), 0)
+      : startLine + lines.length - 1;
+    return Math.max(2, String(largest).length);
+  }, [showLineNumbers, isDiff, relativeDiff, diffNumbers, startLine, lines.length]);
+  const gutter = digits ? Math.ceil(tokens.fs(8 * digits + 8, "code")) : 0;
+  const minRowWidth = (isDiff ? 2 : 1) * gutter + tokens.fs(isDiff && split ? 160 : 80, "code");
+  const intraline = useMemo(
+    () => (kinds && highlight ? intralineRanges(lines, kinds) : undefined),
+    [kinds, highlight, lines],
+  );
   const codeLanguage = useMemo(
     () => dialectFor(isDiff, language, filename),
     [isDiff, language, filename],
@@ -501,21 +219,29 @@ export function SyntaxHighlightBlock({
     () => detectFileType(filename, language) === "generic",
     [filename, language],
   );
-  const lineDialects = useMemo(() => classifyLines(lines, codeLanguage), [lines, codeLanguage]);
+  const lineDialects = useMemo(
+    () => (highlight ? classifyLines(lines, codeLanguage) : []),
+    [highlight, lines, codeLanguage],
+  );
   const diffBodyCode = useMemo(
-    () => (isDiff ? strippedDiffCode(lines) : undefined),
-    [isDiff, lines],
+    () => (kinds && highlight ? strippedDiffCode(lines, kinds) : undefined),
+    [kinds, highlight, lines],
   );
   // Grammar-accurate colours arrive from the daemon one round trip late, and
   // never for a language it has no grammar for. Until then, and after a failed
   // call, the rows below fall back to the tokeniser in this file.
-  const highlightResult = useHighlightedLines({
-    code,
-    language,
-    filename,
-    dark: tokens.isDark,
-    diffBodyCode,
-  });
+  const highlightResult = useHighlightedLines(
+    highlight
+      ? {
+          code: visible,
+          // A provider can label a diff with its source grammar even without a path.
+          language: isDiff && plain ? "diff" : language,
+          filename,
+          dark: tokens.isDark,
+          diffBodyCode,
+        }
+      : null,
+  );
   const shikiLines = highlightResult?.lines;
   const diffBodyLines = highlightResult?.diffLines;
 
@@ -525,21 +251,34 @@ export function SyntaxHighlightBlock({
         container: {
           ...selectableSurface,
           backgroundColor: tokens.surfaceCodeGlass,
-          borderRadius: radius.card,
-          borderWidth: 1,
+          borderRadius: radius.block,
+          borderWidth: compact ? 0 : 1,
           borderColor: tokens.borderSubtle,
-          ...tokens.boxShadow,
           overflow: "hidden",
-          marginVertical: compact ? 4 : 8,
+        },
+        command: {
+          flexDirection: "row-reverse",
+          flexWrap: "wrap",
+          alignItems: "flex-start",
+        },
+        commandCopy: {
+          maxWidth: "100%",
+          paddingHorizontal: spacing.sm,
+          paddingVertical: spacing.xs,
+        },
+        commandCode: {
+          maxWidth: "100%",
+          flexGrow: 1,
+          flexShrink: 1,
         },
         header: {
           flexDirection: "row",
-          alignItems: "flex-start",
+          alignItems: "center",
           flexWrap: "wrap",
           justifyContent: "space-between",
-          gap: 8,
-          paddingHorizontal: 12,
-          paddingVertical: 6,
+          gap: 6,
+          paddingHorizontal: compact ? spacing.sm : spacing.card,
+          paddingVertical: spacing.xs,
           borderBottomWidth: 1,
           borderBottomColor: tokens.borderSubtle,
           backgroundColor: tokens.surface1,
@@ -561,6 +300,7 @@ export function SyntaxHighlightBlock({
           fontWeight: "600",
           color: tokens.foregroundMuted,
           flexShrink: 1,
+          ...(Platform.OS === "web" ? { overflowWrap: "anywhere" } : {}),
         },
         filenameButton: {
           flexShrink: 1,
@@ -573,7 +313,7 @@ export function SyntaxHighlightBlock({
         },
         langBadge: {
           fontFamily: tokens.fontUi,
-          fontSize: tokens.fs(11),
+          fontSize: tokens.fs(cardMetrics.caption),
           fontWeight: "500",
           textTransform: "uppercase",
           letterSpacing: 0.5,
@@ -582,892 +322,364 @@ export function SyntaxHighlightBlock({
           paddingHorizontal: 6,
           paddingVertical: 2,
           borderRadius: radius.chip,
+          flexShrink: 1,
         },
-        copyButton: {
+        actions: {
+          flexDirection: "row",
+          flexWrap: "wrap",
+          flexShrink: 1,
+          justifyContent: "flex-end",
+          gap: 4,
+          maxWidth: "100%",
+        },
+        action: {
           flexDirection: "row",
           alignItems: "center",
+          justifyContent: "center",
+          minHeight: Platform.OS === "web" ? 24 : cardMetrics.minHeaderHeight - spacing.sm,
           gap: 4,
           paddingHorizontal: 8,
           paddingVertical: 3,
           borderRadius: radius.block,
           backgroundColor: tokens.surface2,
-          flexShrink: 0,
+          maxWidth: "100%",
         },
-        copyText: {
+        copy: {
+          // Reserve the width of the longer label so confirmation never
+          // pushes a neighbouring action onto another line.
+          minWidth: tokens.fs(40) + 32,
+        },
+        actionText: {
           fontFamily: tokens.fontUi,
-          fontSize: tokens.fs(11),
-          color: copied ? tokens.success : tokens.foregroundMuted,
+          fontSize: tokens.fs(cardMetrics.caption),
+          color: tokens.foregroundMuted,
+          flexShrink: 1,
           fontWeight: "500",
           ...unselectable,
         },
         codeArea: {
-          padding: compact ? 8 : 12,
+          padding: compact ? spacing.sm : spacing.card,
         },
         lineRow: {
           flexDirection: "row",
           alignItems: "flex-start",
+          minHeight: tokens.fs(18, "code"),
         },
         lineNumber: {
-          width: tokens.fs(32, "code"),
+          width: gutter,
           fontSize: tokens.fs(12, "code"),
+          lineHeight: tokens.fs(18, "code"),
           fontFamily: tokens.fontMono,
-          color: tokens.foregroundSubtle,
+          color: tokens.foregroundMuted,
           textAlign: "right",
-          paddingRight: tokens.fs(10, "code"),
+          paddingRight: tokens.fs(8, "code"),
           ...unselectable,
         },
         lineContent: {
           flex: 1,
+          minWidth: 0,
+          ...(Platform.OS === "web" ? { overflowWrap: "anywhere" } : {}),
           fontSize: tokens.fs(12, "code"),
           lineHeight: tokens.fs(18, "code"),
           fontFamily: tokens.fontCode,
           color: tokens.foreground,
         },
       }),
-    [tokens, compact, copied],
+    [tokens, compact, gutter],
   );
 
-  const renderLine = (idx: number, side?: "old" | "new") => {
-    const line = lines[idx] ?? "";
-    const shikiLine = shikiLines?.[idx];
-    // The patched file's tokens, and only for a line the file owns. A
-    // chrome line keeps the diff rendering it has today.
-    const bodyLine = isDiff && !isDiffChrome(line) ? diffBodyLines?.[idx] : undefined;
-    const kind = diffTint(lines[idx], isDiff);
-    const spans = intraline?.get(idx);
-    // The part of the row that changed gets a stronger tint of the same
-    // colour, so a one-word edit reads as one word, not as two lines.
-    const emphasis: LineEmphasis | undefined =
-      spans && kind
-        ? {
-            ranges: spans,
-            bg:
-              kind === "add"
-                ? tokens.syntax.diffAddEmphasisBg
-                : tokens.syntax.diffRemoveEmphasisBg,
+  const renderLine = useCallback(
+    (idx: number, side?: "old" | "new") => {
+      const line = lines[idx] ?? "";
+      const shikiLine = shikiLines?.[idx];
+      // The patched file's tokens, and only for a line the file owns. A
+      // chrome line keeps the diff rendering it has today.
+      const bodyLine = kinds && kinds[idx] !== "meta" ? diffBodyLines?.[idx] : undefined;
+      const kind = diffTint(kinds?.[idx]);
+      const spans = intraline?.get(idx);
+      // The part of the row that changed gets a stronger tint of the same
+      // colour, so a one-word edit reads as one word, not as two lines.
+      const emphasis: LineEmphasis | undefined =
+        spans && kind
+          ? {
+              ranges: spans,
+              bg:
+                kind === "add"
+                  ? tokens.syntax.diffAddEmphasisBg
+                  : tokens.syntax.diffRemoveEmphasisBg,
+            }
+          : undefined;
+      const marked = highlightLine !== undefined && startLine + idx === highlightLine;
+      const lineBg =
+        kind === "add"
+          ? tokens.syntax.diffAddBg
+          : kind === "remove"
+            ? tokens.syntax.diffRemoveBg
+            : marked
+              ? tokens.accentBg
+              : "transparent";
+
+      // Adjacent added and removed rows form one hunk. Only the hunk's
+      // outer edges round, so a delete-to-add transition stays flush.
+      const previousKind = diffTint(kinds?.[idx - 1]);
+      const nextKind = diffTint(kinds?.[idx + 1]);
+      const opensRun = kind !== null && previousKind === null;
+      const closesRun = kind !== null && nextKind === null;
+      const corner = radius.chip;
+
+      return (
+        <View
+          key={idx}
+          onLayout={
+            marked && !side && !fullscreen
+              ? (event) => setRowY(event.nativeEvent.layout.y)
+              : undefined
           }
-        : undefined;
-    const marked = highlightLine !== undefined && startLine + idx === highlightLine;
-    const lineBg =
-      kind === "add"
-        ? tokens.syntax.diffAddBg
-        : kind === "remove"
-          ? tokens.syntax.diffRemoveBg
-          : marked
-            ? tokens.accentBg
-            : "transparent";
-
-    // Adjacent added and removed rows form one hunk. Only the hunk's
-    // outer edges round, so a delete-to-add transition stays flush.
-    const previousKind = diffTint(lines[idx - 1], isDiff);
-    const nextKind = diffTint(lines[idx + 1], isDiff);
-    const opensRun = kind !== null && previousKind === null;
-    const closesRun = kind !== null && nextKind === null;
-    const corner = radius.chip;
-
-    return (
-      <View
-        key={idx}
-        onLayout={marked && !fullscreen ? (event) => setRowY(event.nativeEvent.layout.y) : undefined}
-        style={[
-          styles.lineRow,
-          {
-            backgroundColor: lineBg,
-            borderTopLeftRadius: opensRun ? corner : 0,
-            borderTopRightRadius: opensRun ? corner : 0,
-            borderBottomLeftRadius: closesRun ? corner : 0,
-            borderBottomRightRadius: closesRun ? corner : 0,
-          },
-        ]}
-      >
-        {side && showLineNumbers && diffNumbers ? (
-          <Text style={styles.lineNumber}>{diffNumbers[idx]?.[side === "old" ? "oldLine" : "newLine"] ?? ""}</Text>
-        ) : showLineNumbers && !(isDiff && relativeDiff) && diffNumbers ? (
-          // Two columns, as a unified diff has two files: a removed row
-          // sits only in the old one, an added row only in the new one.
-          <>
-            <Text style={styles.lineNumber}>{diffNumbers[idx]?.oldLine ?? ""}</Text>
-            <Text style={styles.lineNumber}>{diffNumbers[idx]?.newLine ?? ""}</Text>
-          </>
-        ) : showLineNumbers && !(isDiff && relativeDiff) ? (
-          <Text style={styles.lineNumber}>{startLine + idx}</Text>
-        ) : null}
-        <Text selectable style={styles.lineContent}>
-          {bodyLine
-            ? renderDiffBodyLine(line, bodyLine, tokens, emphasis)
-            : shikiLine && (!isDiff || isDiffChrome(line))
-              ? renderShikiLine(
-                  shikiLine,
-                  tokens,
-                  // These tokens cover the whole row, marker included.
-                  shiftEmphasis(emphasis, 1),
-                )
-              : renderSyntaxLine(
-                  line,
-                  isDiff,
-                  language,
-                  lineDialects[idx] ?? codeLanguage,
-                  tokens,
-                  emphasis,
-                )}
-        </Text>
-      </View>
-    );
-  };
-  const renderContent = (expanded: boolean) => {
-    const visibleLines = lines.slice(0, !expanded && folded && plan ? plan.head : lines.length);
-    if (!split || !isDiff) return visibleLines.map((_, idx) => renderLine(idx));
-    return sideBySideRows(visibleLines).map((row, idx) =>
-      row.header !== undefined ? renderLine(row.header) : (
-        <View key={`pair-${idx}`} style={{ flexDirection: "row", alignItems: "stretch" }}>
-          <View style={{ flex: 1, minWidth: 0, borderRightWidth: 1, borderColor: tokens.borderSubtle }}>
-            {row.old !== undefined ? renderLine(row.old, "old") : null}
-          </View>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            {row.new !== undefined ? renderLine(row.new, "new") : null}
-          </View>
+          style={[
+            styles.lineRow,
+            {
+              backgroundColor: lineBg,
+              borderTopLeftRadius: opensRun ? corner : 0,
+              borderTopRightRadius: opensRun ? corner : 0,
+              borderBottomLeftRadius: closesRun ? corner : 0,
+              borderBottomRightRadius: closesRun ? corner : 0,
+            },
+          ]}
+        >
+          {side && showLineNumbers && diffNumbers ? (
+            <Text style={styles.lineNumber}>
+              {diffNumbers[idx]?.[side === "old" ? "oldLine" : "newLine"] ?? ""}
+            </Text>
+          ) : showLineNumbers && !(isDiff && relativeDiff) && diffNumbers ? (
+            // Two columns, as a unified diff has two files: a removed row
+            // sits only in the old one, an added row only in the new one.
+            <>
+              <Text style={styles.lineNumber}>{diffNumbers[idx]?.oldLine ?? ""}</Text>
+              <Text style={styles.lineNumber}>{diffNumbers[idx]?.newLine ?? ""}</Text>
+            </>
+          ) : showLineNumbers && !(isDiff && relativeDiff) ? (
+            <Text style={styles.lineNumber}>{startLine + idx}</Text>
+          ) : null}
+          <Text selectable style={styles.lineContent}>
+            {!highlight
+              ? line
+              : bodyLine
+                ? renderDiffBodyLine(line, bodyLine, tokens, emphasis)
+                : shikiLine && (!kinds || kinds[idx] === "meta")
+                  ? renderShikiLine(shikiLine, tokens)
+                  : renderSyntaxLine(
+                      line,
+                      isDiff,
+                      language,
+                      lineDialects[idx] ?? codeLanguage,
+                      tokens,
+                      emphasis,
+                    )}
+          </Text>
         </View>
-      ));
-  };
+      );
+    },
+    [
+      lines,
+      kinds,
+      shikiLines,
+      diffBodyLines,
+      intraline,
+      tokens,
+      highlightLine,
+      startLine,
+      fullscreen,
+      styles,
+      showLineNumbers,
+      diffNumbers,
+      isDiff,
+      relativeDiff,
+      highlight,
+      language,
+      lineDialects,
+      codeLanguage,
+    ],
+  );
+  const renderContent = useCallback(
+    (visibleLines: string[]) => {
+      if (!split || !isDiff) return visibleLines.map((_, idx) => renderLine(idx));
+      const target = highlightLine === undefined ? -1 : highlightLine - startLine;
+      return sideBySideRows(visibleLines, kinds).map((row, idx) =>
+        row.header !== undefined ? (
+          renderLine(row.header)
+        ) : (
+          <View
+            key={`pair-${idx}`}
+            style={{ flexDirection: "row", alignItems: "stretch" }}
+            onLayout={
+              !fullscreen && (row.old === target || row.new === target)
+                ? (event) => setRowY(event.nativeEvent.layout.y)
+                : undefined
+            }
+          >
+            <View
+              style={{
+                flex: 1,
+                minWidth: 0,
+                borderRightWidth: 1,
+                borderColor: tokens.borderSubtle,
+              }}
+            >
+              {row.old !== undefined ? renderLine(row.old, "old") : null}
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              {row.new !== undefined ? renderLine(row.new, "new") : null}
+            </View>
+          </View>
+        ),
+      );
+    },
+    [split, isDiff, renderLine, kinds, tokens.borderSubtle, highlightLine, startLine, fullscreen],
+  );
 
+  // A copy result, a position measurement or a hidden streamed line need not
+  // rebuild the visible row tree. The modal can read the entire patch without
+  // unfolding the transcript behind it.
+  const transcriptRows = folded && plan ? plan.head : lines.length;
+  const content = useMemo(
+    () => renderContent(transcriptRows < lines.length ? lines.slice(0, transcriptRows) : lines),
+    [renderContent, lines, transcriptRows],
+  );
+  const modalContent = useMemo(
+    () => (fullscreen && transcriptRows < lines.length ? renderContent(lines) : content),
+    [fullscreen, transcriptRows, lines, renderContent, content],
+  );
+
+  const copyColor = failed ? tokens.danger : copied ? tokens.success : tokens.foregroundMuted;
+  const commandRow = command && !isDiff;
+  const copyButton = (
+    <Pressable
+      onPress={copy}
+      style={[styles.action, styles.copy]}
+      accessibilityRole="button"
+      accessibilityLabel={
+        failed ? "Copy failed" : copied ? "Copied" : isDiff ? "Copy diff" : "Copy code"
+      }
+      accessibilityLiveRegion="polite"
+    >
+      <Pop trigger={copied}>
+        <Glyph name={copied ? "Check" : "Copy"} size={12} color={copyColor} />
+      </Pop>
+      <Text style={[styles.actionText, { color: copyColor }]}>
+        {failed ? "Failed" : copied ? "Copied" : "Copy"}
+      </Text>
+    </Pressable>
+  );
   const renderHeader = (expanded: boolean) =>
-    (filename || language) ? (
-        <View style={styles.header}>
-          <View style={styles.headerLeft}>
-            <FileTypeLogo
-              filename={filename}
-              language={language}
-              size="sm"
-              foregroundColor={tokens.foreground}
-            />
-            {filename ? (
-              onRevealFile ? (
-                <Pressable
-                  onPress={onRevealFile}
-                  accessibilityRole="link"
-                  accessibilityLabel={`Show ${filename} in the file manager`}
-                  style={styles.filenameButton}
+    filename || language ? (
+      <View style={styles.header}>
+        <View style={styles.headerLeft}>
+          <FileTypeLogo
+            filename={filename}
+            language={language}
+            size="sm"
+            foregroundColor={tokens.foreground}
+          />
+          {filename ? (
+            onRevealFile ? (
+              <Pressable
+                onPress={onRevealFile}
+                accessibilityRole="link"
+                accessibilityLabel={`Show ${filename}`}
+                hitSlop={4}
+                style={styles.filenameButton}
+              >
+                <Text
+                  numberOfLines={expanded ? 2 : undefined}
+                  style={[styles.filename, styles.filenameLink]}
+                  {...plainLinkProps()}
                 >
-                  <Text style={[styles.filename, styles.filenameLink]} {...plainLinkProps()}>
-                    {filename}
-                  </Text>
-                </Pressable>
-              ) : (
-                <Text selectable style={styles.filename}>
                   {filename}
                 </Text>
-              )
-            ) : null}
-            {showLanguageBadge ? (
-              <Text selectable style={styles.langBadge}>
-                {language}
+              </Pressable>
+            ) : (
+              <Text selectable numberOfLines={expanded ? 2 : undefined} style={styles.filename}>
+                {filename}
               </Text>
-            ) : null}
-          </View>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 4, justifyContent: "flex-end" }}>
-            {isDiff ? <>
-              <Pressable onPress={() => setSplit(!split)} style={styles.copyButton} accessibilityRole="button" accessibilityLabel={split ? "Switch to inline diff" : "Switch to side by side diff"}>
-                <Text style={styles.copyText}>{split ? "Inline" : "Side by side"}</Text>
-              </Pressable>
-            </> : null}
-            <Pressable onPress={handleCopy} style={styles.copyButton}>
-              <Pop trigger={copied}>
-                <Glyph
-                  name={copied ? "Check" : "Copy"}
-                  size={12}
-                  color={copied ? tokens.success : tokens.foregroundMuted}
-                />
-              </Pop>
-              <Text style={styles.copyText}>{copied ? "Copied" : "Copy"}</Text>
-            </Pressable>
-            {isDiff ? (
-              <Pressable onPress={() => setFullscreen(!expanded)} style={styles.copyButton} accessibilityRole="button" accessibilityLabel={expanded ? "Close fullscreen diff" : "Open fullscreen diff"}>
-                <Text style={styles.copyText}>{expanded ? "Close" : "Fullscreen"}</Text>
-              </Pressable>
-            ) : null}
-          </View>
+            )
+          ) : null}
+          {showLanguageBadge ? (
+            <Text selectable style={styles.langBadge}>
+              {language}
+            </Text>
+          ) : null}
         </View>
+        <View style={styles.actions}>
+          {isDiff ? (
+            <Pressable
+              onPress={() => setSplit(!split)}
+              style={styles.action}
+              accessibilityRole="button"
+              accessibilityLabel={split ? "Switch to inline diff" : "Switch to side by side diff"}
+            >
+              <Text style={styles.actionText}>{split ? "Inline" : "Side by side"}</Text>
+            </Pressable>
+          ) : null}
+          {copyButton}
+          {isDiff ? (
+            <Pressable
+              onPress={() => setFullscreen(!expanded)}
+              style={styles.action}
+              accessibilityRole="button"
+              accessibilityLabel={expanded ? "Close fullscreen diff" : "Open fullscreen diff"}
+            >
+              <Text style={styles.actionText}>{expanded ? "Close" : "Fullscreen"}</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      </View>
     ) : null;
 
-  const renderBlock = (expanded = false) => (
-    // No pointer glow here: a code block is an inner surface, and lighting it
-    // separately from the card that holds it reads as two hovers at once.
-    <View {...surfaceProps(frosted, selectionSurface)} style={styles.container}>
-      {renderHeader(expanded)}
-
+  return (
+    <>
       <View
-        {...selectionCodeSurface}
-        style={styles.codeArea}
-        onLayout={!expanded ? (event) => setAreaY(event.nativeEvent.layout.y) : undefined}
+        ref={foldRef}
+        {...surfaceProps(frosted, selectionSurface)}
+        style={[styles.container, commandRow && styles.command]}
       >
-        {renderContent(expanded)}
-        {!expanded && plan && (folded || open) ? (
-          <FoldBar
-            hidden={plan.hidden}
-            open={open}
-            tokens={tokens}
-            onPress={() => setFoldOpen(!open)}
-          />
-        ) : null}
-      </View>
-    </View>
-  );
-  return <>
-    {renderBlock()}
-    {fullscreen ? <Modal visible animationType="fade" onRequestClose={() => setFullscreen(false)}>
-      <View style={{ flex: 1, backgroundColor: tokens.surface0 }} accessibilityViewIsModal>
-        {renderHeader(true)}
-        <ScrollView style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1 }}>
-          <View {...selectionCodeSurface} style={styles.codeArea}>{renderContent(true)}</View>
-        </ScrollView>
-      </View>
-    </Modal> : null}
-  </>;
-}
+        {commandRow ? <View style={styles.commandCopy}>{copyButton}</View> : renderHeader(false)}
 
-/**
- * One line as the daemon tokenised it. A token the theme gives no colour takes
- * the body colour, which is what shiki's own renderer does.
- */
-function consolidateTokens(tokens: HighlightToken[]): HighlightToken[] {
-  if (tokens.length <= 1) return tokens;
-  const result: HighlightToken[] = [];
-  let current = { ...tokens[0]! };
-  for (let i = 1; i < tokens.length; i++) {
-    const next = tokens[i]!;
-    if (
-      next.color === current.color &&
-      Boolean(next.bold) === Boolean(current.bold) &&
-      Boolean(next.italic) === Boolean(current.italic)
-    ) {
-      current.text += next.text;
-    } else {
-      result.push(current);
-      current = { ...next };
-    }
-  }
-  result.push(current);
-  return result;
-}
-
-/** The spans of a diff row's body to draw on a stronger tint. */
-interface LineEmphasis {
-  ranges: IntralineRange[];
-  bg: string;
-}
-
-/** The same spans moved right, for text that carries the marker column. */
-function shiftEmphasis(emphasis: LineEmphasis | undefined, by: number): LineEmphasis | undefined {
-  return emphasis
-    ? {
-        ...emphasis,
-        ranges: emphasis.ranges.map((range) => ({ from: range.from + by, to: range.to + by })),
-      }
-    : undefined;
-}
-
-const EMPHASIS_STYLE = { borderRadius: 3 } as const;
-
-function renderShikiLine(
-  line: HighlightLine,
-  tokens: ExtendedThemeTokens,
-  emphasis?: LineEmphasis,
-): React.ReactNode {
-  const pieces: { token: HighlightToken; text: string; marked: boolean }[] = [];
-  let offset = 0;
-  for (const token of consolidateTokens(line)) {
-    const end = offset + token.text.length;
-    // A token that straddles the span is cut at its edges so only the changed
-    // characters carry the tint, whatever the grammar made of the line.
-    const cuts = emphasis
-      ? [offset, end, ...emphasis.ranges.flatMap((range) => [range.from, range.to])].filter(
-          (at) => at >= offset && at <= end,
-        )
-      : [offset, end];
-    const bounds = [...new Set(cuts)].sort((a, b) => a - b);
-    for (let k = 0; k < bounds.length - 1; k++) {
-      const from = bounds[k]!;
-      const to = bounds[k + 1]!;
-      pieces.push({
-        token,
-        text: token.text.slice(from - offset, to - offset),
-        marked:
-          emphasis !== undefined &&
-          emphasis.ranges.some((range) => from >= range.from && to <= range.to),
-      });
-    }
-    offset = end;
-  }
-  return pieces.map(({ token, text, marked }, idx) => (
-    <Text
-      key={idx}
-      selectable
-      style={[
-        {
-          color: token.color ?? tokens.foreground,
-          fontWeight: token.bold ? "600" : "400",
-          fontStyle: token.italic ? "italic" : "normal",
-        },
-        marked && emphasis ? { backgroundColor: emphasis.bg, ...EMPHASIS_STYLE } : null,
-      ]}
-    >
-      {text}
-    </Text>
-  ));
-}
-
-/**
- * The marker column of a diff row. Rendering it the same way on both paths is
- * what keeps the arriving tokens from shifting the code sideways. A marker that
- * is neither add nor remove is the context row's own space: it is text, not
- * chrome, so it keeps its width and takes the body colour.
- */
-function renderDiffMarker(marker: string, tokens: ExtendedThemeTokens): React.ReactNode {
-  if (marker !== "+" && marker !== "-") return marker;
-  return (
-    <Text
-      selectable
-      style={{
-        color: marker === "+" ? tokens.syntax.diffAddMarker : tokens.syntax.diffRemoveMarker,
-        fontWeight: "600",
-      }}
-    >
-      {marker}
-    </Text>
-  );
-}
-
-/**
- * One diff body row: its marker in the diff's colours, then the code as the
- * patched file's own grammar tokenised it. The diff grammar cannot do this —
- * it paints a row one colour from its marker — so the body was tokenised
- * separately, without the markers in the way.
- */
-function renderDiffBodyLine(
-  line: string,
-  body: HighlightLine,
-  tokens: ExtendedThemeTokens,
-  emphasis?: LineEmphasis,
-): React.ReactNode {
-  return (
-    <>
-      {renderDiffMarker(line.slice(0, 1), tokens)}
-      {renderShikiLine(body, tokens, emphasis)}
-    </>
-  );
-}
-
-function renderSyntaxLine(
-  line: string,
-  isDiff: boolean,
-  language: string,
-  lineDialect: string,
-  tokens: ExtendedThemeTokens,
-  emphasis?: LineEmphasis,
-): React.ReactNode {
-  if (isDiff) {
-    // Hunk headers are metadata, not code.
-    if (line.startsWith("@@")) {
-      return (
-        <Text selectable style={{ color: tokens.syntax.comment }}>
-          {line}
-        </Text>
-      );
-    }
-
-    // The body of a diff line is real code, so it gets the same tokens as
-    // the file it came from. Only the marker carries the add/remove colour;
-    // the row behind it is already tinted.
-    const marker = line.startsWith("+") || line.startsWith("-") ? line.slice(0, 1) : "";
-    const body = marker ? line.slice(1) : line;
-
-    if (emphasis && marker) {
-      const segments: { text: string; marked: boolean }[] = [];
-      let at = 0;
-      for (const range of [...emphasis.ranges].sort((a, b) => a.from - b.from)) {
-        if (range.from > at) segments.push({ text: body.slice(at, range.from), marked: false });
-        segments.push({ text: body.slice(range.from, range.to), marked: true });
-        at = range.to;
-      }
-      if (at < body.length) segments.push({ text: body.slice(at), marked: false });
-      return (
-        <>
-          {renderDiffMarker(marker, tokens)}
-          {segments.map((segment, idx) =>
-            segment.marked ? (
-              <Text key={idx} style={{ backgroundColor: emphasis.bg, ...EMPHASIS_STYLE }}>
-                {renderDialectLine(segment.text, lineDialect, tokens)}
-              </Text>
-            ) : (
-              <React.Fragment key={idx}>
-                {renderDialectLine(segment.text, lineDialect, tokens)}
-              </React.Fragment>
-            ),
-          )}
-        </>
-      );
-    }
-
-    return (
-      <>
-        {marker ? renderDiffMarker(marker, tokens) : null}
-        {renderDialectLine(body, lineDialect, tokens)}
-      </>
-    );
-  }
-
-  if (language === "bash") return renderBashTokens(line, tokens);
-  return renderDialectLine(line, lineDialect, tokens);
-}
-
-/** One line, coloured in whichever dialect that line turned out to be. */
-function renderDialectLine(
-  line: string,
-  dialect: string,
-  tokens: ExtendedThemeTokens,
-): React.ReactNode {
-  if (dialect === "bash") return renderBashTokens(line, tokens);
-
-  if (dialect === "html") {
-    return renderWithInterpolation(line, tokens, (text) => renderHtmlTokens(text, tokens, ""));
-  }
-
-  if (dialect === "css") {
-    return renderWithInterpolation(line, tokens, (text) => renderCssTokens(text, tokens, ""));
-  }
-
-  const commentMark = dialect === "python" ? "#" : "//";
-  const commentIndex = line.indexOf(commentMark);
-  if (commentIndex !== -1) {
-    return (
-      <>
-        {renderCodeTokens(line.slice(0, commentIndex), dialect, tokens)}
-        <Text selectable style={{ color: tokens.syntax.comment }}>
-          {line.slice(commentIndex)}
-        </Text>
-      </>
-    );
-  }
-
-  return renderCodeTokens(line, dialect, tokens);
-}
-
-function renderCodeTokens(
-  text: string,
-  language: string,
-  tokens: ExtendedThemeTokens,
-): React.ReactNode {
-  const keywords = keywordsFor(language);
-  const tokenRegex = CODE_TOKEN_RE;
-  tokenRegex.lastIndex = 0;
-
-  const parts: React.ReactNode[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-
-  const pushPlain = (plain: string) => {
-    if (!plain) return;
-    const last = parts[parts.length - 1];
-    if (typeof last === "string") {
-      parts[parts.length - 1] = last + plain;
-    } else {
-      parts.push(plain);
-    }
-  };
-
-  while ((match = tokenRegex.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      pushPlain(text.slice(lastIndex, match.index));
-    }
-
-    const token = match[0];
-    if (token.startsWith('"') || token.startsWith("'") || token.startsWith("`")) {
-      parts.push(
-        <Text key={match.index} selectable style={{ color: tokens.syntax.string }}>
-          {token}
-        </Text>,
-      );
-    } else if (keywords[token]) {
-      parts.push(
-        <Text
-          key={match.index}
-          selectable
-          style={{ color: tokens.syntax.keyword, fontWeight: "600" }}
+        <View
+          {...selectionCodeSurface}
+          style={[styles.codeArea, commandRow && styles.commandCode]}
+          onLayout={
+            onHighlightPosition && highlightLine !== undefined
+              ? (event) => setAreaY(event.nativeEvent.layout.y)
+              : undefined
+          }
         >
-          {token}
-        </Text>,
-      );
-    } else if (/^\d+$/.test(token)) {
-      parts.push(
-        <Text key={match.index} selectable style={{ color: tokens.syntax.number }}>
-          {token}
-        </Text>,
-      );
-    } else {
-      pushPlain(token);
-    }
-
-    lastIndex = match.index + token.length;
-  }
-
-  if (lastIndex < text.length) {
-    pushPlain(text.slice(lastIndex));
-  }
-
-  return parts;
-}
-
-const BASH_COMMANDS: Record<string, true> = {
-  pnpm: true,
-  npm: true,
-  npx: true,
-  yarn: true,
-  bun: true,
-  git: true,
-  cargo: true,
-  docker: true,
-  node: true,
-  python: true,
-  uv: true,
-  cd: true,
-  ls: true,
-  cat: true,
-  rm: true,
-  cp: true,
-  mv: true,
-  mkdir: true,
-  grep: true,
-  find: true,
-  curl: true,
-  chmod: true,
-  export: true,
-  echo: true,
-  paseo: true,
-  ssh: true,
-  sudo: true,
-  apt: true,
-  brew: true,
-};
-
-const BASH_SUBCOMMANDS: Record<string, true> = {
-  run: true,
-  build: true,
-  test: true,
-  install: true,
-  add: true,
-  remove: true,
-  commit: true,
-  push: true,
-  pull: true,
-  checkout: true,
-  status: true,
-  branch: true,
-  merge: true,
-  rebase: true,
-  clone: true,
-  diff: true,
-  log: true,
-  init: true,
-  start: true,
-  stop: true,
-  reload: true,
-  restart: true,
-};
-
-function renderBashTokens(line: string, tokens: ExtendedThemeTokens): React.ReactNode {
-  if (line.startsWith("#")) {
-    return (
-      <Text selectable style={{ color: tokens.syntax.comment }}>
-        {line}
-      </Text>
-    );
-  }
-
-  let promptPrefix = "";
-  let commandStr = line;
-  if (line.startsWith("$ ")) {
-    promptPrefix = "$ ";
-    commandStr = line.slice(2);
-  }
-
-  const tokenRegex =
-    /("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|--?[a-zA-Z0-9_-]+|&&|\|\||\||>|>>|;|[^\s"';|&>]+)/g;
-
-  const parts: React.ReactNode[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  let isFirstWord = true;
-
-  const pushPlain = (plain: string) => {
-    if (!plain) return;
-    const last = parts[parts.length - 1];
-    if (typeof last === "string") {
-      parts[parts.length - 1] = last + plain;
-    } else {
-      parts.push(plain);
-    }
-  };
-
-  while ((match = tokenRegex.exec(commandStr)) !== null) {
-    if (match.index > lastIndex) {
-      pushPlain(commandStr.slice(lastIndex, match.index));
-    }
-
-    const token = match[0];
-
-    if (
-      token === "&&" ||
-      token === "||" ||
-      token === "|" ||
-      token === ">" ||
-      token === ">>" ||
-      token === ";"
-    ) {
-      isFirstWord = true;
-      parts.push(
-        <Text
-          key={match.index}
-          selectable
-          style={{ color: tokens.syntax.keyword, fontWeight: "600" }}
+          <CodeRows minWidth={minRowWidth}>{content}</CodeRows>
+          {plan && (folded || open) ? (
+            <FoldBar
+              hidden={plan.hidden}
+              open={open}
+              tokens={tokens}
+              onPress={() => setFoldOpen(!open)}
+            />
+          ) : null}
+        </View>
+      </View>
+      {fullscreen ? (
+        <Modal
+          visible
+          animationType={reducedMotion ? "none" : "fade"}
+          onRequestClose={() => setFullscreen(false)}
         >
-          {token}
-        </Text>,
-      );
-    } else if (token.startsWith("-")) {
-      parts.push(
-        <Text key={match.index} selectable style={{ color: tokens.syntax.property }}>
-          {token}
-        </Text>,
-      );
-    } else if (token.startsWith('"') || token.startsWith("'")) {
-      parts.push(
-        <Text key={match.index} selectable style={{ color: tokens.syntax.string }}>
-          {token}
-        </Text>,
-      );
-    } else if (/^\d+$/.test(token)) {
-      parts.push(
-        <Text key={match.index} selectable style={{ color: tokens.syntax.number }}>
-          {token}
-        </Text>,
-      );
-    } else if (isFirstWord || BASH_COMMANDS[token]) {
-      isFirstWord = false;
-      parts.push(
-        <Text key={match.index} selectable style={{ color: tokens.accent, fontWeight: "600" }}>
-          {token}
-        </Text>,
-      );
-    } else if (BASH_SUBCOMMANDS[token]) {
-      parts.push(
-        <Text key={match.index} selectable style={{ color: tokens.syntax.function }}>
-          {token}
-        </Text>,
-      );
-    } else {
-      pushPlain(token);
-    }
-
-    lastIndex = match.index + token.length;
-  }
-
-  if (lastIndex < commandStr.length) {
-    pushPlain(commandStr.slice(lastIndex));
-  }
-  return (
-    <>
-      {promptPrefix ? (
-        <Text selectable style={{ color: tokens.foregroundSubtle, fontWeight: "600" }}>
-          {promptPrefix}
-        </Text>
+          <SafeAreaView style={{ flex: 1, backgroundColor: tokens.surface0 }} accessibilityViewIsModal>
+            <ScrollView style={{flexGrow:0, maxHeight:"45%"}}>{renderHeader(true)}</ScrollView>
+            <ScrollView style={{ flex: 1 }} contentContainerStyle={{ flexGrow: 1 }}>
+              <View {...selectionCodeSurface} style={styles.codeArea}>
+                <CodeRows minWidth={minRowWidth}>{modalContent}</CodeRows>
+              </View>
+            </ScrollView>
+          </SafeAreaView>
+        </Modal>
       ) : null}
-      {parts}
     </>
   );
-}
-
-/**
- * Whole-line verdicts in command output. A line that opens with one of these
- * takes its colour, because that is the part a reader scans for.
- */
-const LINE_VERDICTS: Array<{
-  re: RegExp;
-  tone: "success" | "danger" | "warning";
-}> = [
-  { re: /^\s*(?:PASS|OK|DONE|SUCCESS|✓|✔)\b/i, tone: "success" },
-  { re: /^\s*(?:FAIL(?:ED)?|ERROR|ERR|FATAL|✕|✗|×)\b/i, tone: "danger" },
-  { re: /^\s*(?:WARN(?:ING)?|SKIP(?:PED)?|DEPRECATED)\b/i, tone: "warning" },
-];
-
-/** Inline spans worth colouring inside an otherwise plain output line. */
-const OUTPUT_TOKENS =
-  /(https?:\/\/[^\s]+|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|\b[\w.-]+\.[a-z]{1,5}(?::\d+)?\b|\b\d+(?:\.\d+)?(?:ms|s|m|h|%|KB|MB|GB)?\b|\b(?:PASS|OK|DONE|SUCCESS)\b|\b(?:FAIL(?:ED)?|ERROR|FATAL)\b|\b(?:WARN(?:ING)?|SKIPPED)\b)/g;
-
-/** Opens a path found in command output, the way a path in a reply opens. */
-export type OpenOutputPath = (path: string, kind: PathKind) => void;
-
-/**
- * One line with its paths drawn as links. Everything between them goes through
- * `plain`, so a verdict line keeps its single tone and an ordinary line its
- * token colours; a path takes the colour of the text it sits in. Without
- * `onPath` the line is drawn as if it held no path.
- */
-function linkPaths(
-  line: string,
-  key: string,
-  color: string,
-  plain: (segment: string, segmentKey: string) => React.ReactNode,
-  onPath: OpenOutputPath | undefined,
-): React.ReactNode {
-  const spans = onPath ? findOutputPaths(line) : [];
-  if (!onPath || spans.length === 0) return plain(line, key);
-  const nodes: React.ReactNode[] = [];
-  let at = 0;
-  for (const span of spans) {
-    if (span.start > at) nodes.push(plain(line.slice(at, span.start), `${key}-${at}`));
-    nodes.push(
-      <Text
-        key={`${key}-p${span.start}`}
-        selectable
-        accessibilityRole="link"
-        onPress={() => onPath(span.path, span.kind)}
-        style={{ color, textDecorationLine: LINK_UNDERLINE }}
-        {...plainLinkProps()}
-      >
-        {line.slice(span.start, span.end)}
-      </Text>,
-    );
-    at = span.end;
-  }
-  if (at < line.length) nodes.push(plain(line.slice(at), `${key}-${at}`));
-  return nodes;
-}
-
-/** Output in one colour, such as stderr, with its paths pressable. */
-export function renderPlainOutput(
-  text: string,
-  color: string,
-  onPath?: OpenOutputPath,
-): React.ReactNode {
-  return text.split("\n").map((line, index, lines) => (
-    <React.Fragment key={`plain-${index}`}>
-      {linkPaths(line, `plain-${index}`, color, (segment) => segment, onPath)}
-      {index < lines.length - 1 ? "\n" : ""}
-    </React.Fragment>
-  ));
-}
-
-/**
- * Command output, coloured. Verdict lines take one tone end to end; everything
- * else keeps muted body text with counts, durations, paths, and quoted values
- * lifted out so the numbers are findable.
- */
-export function renderTerminalOutput(
-  text: string,
-  tokens: ExtendedThemeTokens,
-  onPath?: OpenOutputPath,
-): React.ReactNode {
-  const lines = text.replace(/\s+$/, "").split("\n");
-
-  const withPaths = (
-    line: string,
-    key: string,
-    color: string,
-    plain: (segment: string, segmentKey: string) => React.ReactNode,
-  ) => linkPaths(line, key, color, plain, onPath);
-
-  return lines.map((line, lineIdx) => {
-    const key = `out-${lineIdx}`;
-
-    const verdict = LINE_VERDICTS.find((v) => v.re.test(line));
-    if (verdict) {
-      const tone =
-        verdict.tone === "success"
-          ? tokens.success
-          : verdict.tone === "danger"
-            ? tokens.danger
-            : tokens.warning;
-      return (
-        <Text key={key} selectable style={{ color: tone }}>
-          {withPaths(line, key, tone, (segment) => segment)}
-          {lineIdx < lines.length - 1 ? "\n" : ""}
-        </Text>
-      );
-    }
-
-    if (line.startsWith("+")) {
-      return (
-        <Text key={key} selectable style={{ color: tokens.syntax.diffAddMarker }}>
-          {line}
-          {lineIdx < lines.length - 1 ? "\n" : ""}
-        </Text>
-      );
-    }
-    if (line.startsWith("-") && !line.startsWith("--")) {
-      return (
-        <Text key={key} selectable style={{ color: tokens.syntax.diffRemoveMarker }}>
-          {line}
-          {lineIdx < lines.length - 1 ? "\n" : ""}
-        </Text>
-      );
-    }
-
-    return (
-      <Text key={key} selectable style={{ color: tokens.foregroundMuted }}>
-        {withPaths(line, key, tokens.syntax.property, (segment, segmentKey) =>
-          colourOutputTokens(segment, segmentKey, tokens),
-        )}
-        {lineIdx < lines.length - 1 ? "\n" : ""}
-      </Text>
-    );
-  });
-}
-
-/** Lifts counts, durations, paths, quoted values and verdict words out of a plain output segment. */
-function colourOutputTokens(
-  segment: string,
-  key: string,
-  tokens: ExtendedThemeTokens,
-): React.ReactNode[] {
-  const parts: React.ReactNode[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
-  OUTPUT_TOKENS.lastIndex = 0;
-
-  while ((match = OUTPUT_TOKENS.exec(segment)) !== null) {
-    if (match.index > lastIndex) {
-      parts.push(segment.slice(lastIndex, match.index));
-    }
-    const token = match[0];
-    const spanKey = `${key}-${match.index}`;
-    let color = tokens.foreground;
-
-    if (/^https?:\/\//.test(token)) {
-      color = tokens.accent;
-    } else if (token.startsWith('"') || token.startsWith("'")) {
-      color = tokens.syntax.string;
-    } else if (/^(?:PASS|OK|DONE|SUCCESS)$/i.test(token)) {
-      color = tokens.success;
-    } else if (/^(?:FAIL(?:ED)?|ERROR|FATAL)$/i.test(token)) {
-      color = tokens.danger;
-    } else if (/^(?:WARN(?:ING)?|SKIPPED)$/i.test(token)) {
-      color = tokens.warning;
-    } else if (/^\d/.test(token)) {
-      color = tokens.syntax.number;
-    } else {
-      color = tokens.syntax.property;
-    }
-
-    parts.push(
-      <Text key={spanKey} selectable style={{ color }}>
-        {token}
-      </Text>,
-    );
-    lastIndex = match.index + token.length;
-  }
-
-  if (lastIndex < segment.length) {
-    parts.push(segment.slice(lastIndex));
-  }
-  return parts;
 }

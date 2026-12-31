@@ -1,3 +1,4 @@
+import { searchableHeader } from "./card-layout";
 import React, { useMemo, useState } from "react";
 import { View, Text, Pressable, StyleSheet } from "react-native";
 import { Glyph } from "./glyph";
@@ -5,7 +6,7 @@ import { frosted } from "./frosted";
 import { surfaceProps } from "./view-props";
 import { glowing } from "./glow";
 import { Rotate } from "./motion";
-import { radius } from "./theme-tokens";
+import { cardMetrics, spacing, radius } from "./theme-tokens";
 import type { ExtendedThemeTokens } from "./theme-tokens";
 import { SyntaxHighlightBlock } from "./syntax-highlight";
 import { selectableSurface, unselectable } from "./selection";
@@ -68,16 +69,15 @@ export function SystemCard({ envelope, tokens }: SystemCardProps): React.ReactEl
           flexDirection: "row",
           alignItems: "center",
           gap: 8,
-          paddingHorizontal: 10,
+          paddingHorizontal: spacing.card,
+          minHeight: cardMetrics.minHeaderHeight,
           paddingVertical: 7,
           backgroundColor: envelope.failed ? tokens.dangerBg : tokens.surface1,
         },
         badge: {
           fontFamily: tokens.fontUi,
-          fontSize: tokens.fs(10),
-          fontWeight: "700",
-          textTransform: "uppercase",
-          letterSpacing: 0.5,
+          fontSize: tokens.fs(cardMetrics.caption),
+          fontWeight: "500",
           color: accent,
           ...unselectable,
         },
@@ -93,11 +93,12 @@ export function SystemCard({ envelope, tokens }: SystemCardProps): React.ReactEl
           flexDirection: "row",
           alignItems: "center",
           gap: 6,
-          flexShrink: 0,
+          flexShrink: 1,
+          flexWrap: "wrap",
         },
         chip: {
           fontFamily: tokens.fontUi,
-          fontSize: tokens.fs(10),
+          fontSize: tokens.fs(cardMetrics.caption),
           color: tokens.foregroundSubtle,
           backgroundColor: tokens.surface2,
           paddingHorizontal: 6,
@@ -105,8 +106,7 @@ export function SystemCard({ envelope, tokens }: SystemCardProps): React.ReactEl
           borderRadius: radius.chip,
           ...unselectable,
         },
-        spacer: { flex: 1, minWidth: 8 },
-        body: { padding: 10 },
+        body: { padding: spacing.card },
         prose: {
           fontFamily: tokens.fontUi,
           fontSize: tokens.fs(12),
@@ -125,13 +125,15 @@ export function SystemCard({ envelope, tokens }: SystemCardProps): React.ReactEl
 
   const head = (
     <View style={styles.header}>
-      <Glyph name={look.glyph} size={13} color={accent} />
-      <Text style={styles.badge}>{look.label}</Text>
-      <Text style={styles.title} numberOfLines={2}>
-        {envelope.title}
-      </Text>
-      <View style={styles.spacer} />
-      <View style={styles.chips}>{chips}</View>
+      <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6 }}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: spacing.sm,
+          flexGrow: 1, flexShrink: 1, flexBasis: tokens.fs(200), minWidth: 0 }}>
+          <Glyph name={look.glyph} size={14} color={accent} />
+          <Text style={styles.badge}>{look.label}</Text>
+          <Text style={styles.title} numberOfLines={2}>{envelope.title}</Text>
+        </View>
+        {chips.length > 0 && <View style={styles.chips}>{chips}</View>}
+      </View>
       {envelope.body ? (
         <Rotate active={expanded}>
           <Glyph name="ChevronDown" size={13} color={tokens.foregroundMuted} />
@@ -146,7 +148,7 @@ export function SystemCard({ envelope, tokens }: SystemCardProps): React.ReactEl
       style={styles.container}
     >
       {envelope.body ? (
-        <Pressable accessibilityRole="button" onPress={() => setExpanded((prev) => !prev)}>
+        <Pressable {...searchableHeader} accessibilityRole="button" aria-expanded={expanded} accessibilityState={{ expanded }} onPress={() => setExpanded((prev) => !prev)}>
           {head}
         </Pressable>
       ) : (
